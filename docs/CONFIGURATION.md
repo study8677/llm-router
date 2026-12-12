@@ -15,7 +15,7 @@ LLM Router reads configuration from environment variables. A local `.env` file i
 | --- | --- | --- |
 | `PORT` | `8787` | Local HTTP port. |
 | `ROUTER_API_KEY` | empty | If set, clients must call the router with `Authorization: Bearer <ROUTER_API_KEY>`. |
-| `UPSTREAM_TIMEOUT_MS` | `30000` | Timeout for upstream requests. |
+| `UPSTREAM_TIMEOUT_MS` | `30000` | Deadline in milliseconds through the complete JSON response or the first stream bytes, then a fresh timeout for each pending stream read. |
 | `AUTO_MAX_ATTEMPTS` | `2` | Maximum answer-model attempts for auto requests. |
 | `LLM_ROUTER_CONFIG_PATH` | `.llm-router.local.json` | Local runtime config file used by the Admin page. |
 
@@ -61,6 +61,8 @@ curl -X POST http://127.0.0.1:8787/admin/config \
 ```
 
 Use `{"router_model_id": null}` to return to automatic router-model selection.
+
+If the relay sends headers and then stalls, auto routing can choose another answer model before the first stream bytes. After output starts, the router closes a broken stream without replaying the request. Client disconnects cancel pending routing and answer calls.
 
 ## Client configuration
 

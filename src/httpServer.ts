@@ -84,18 +84,11 @@ export function createHttpServer(state: AppState) {
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
         const body = (await readJson(req)) as ChatCompletionRequest;
         const originalModel = typeof body.model === "string" ? body.model : undefined;
+        const abortController = new AbortController();
+        res.once("close", () => {
+          if (!res.writableEnded) abortController.abort();
+        });
         if (body.stream === true) {
-          const abortController = new AbortController();
-          req.on("close", () => {
-            if (!res.writableEnded) {
-              abortController.abort();
-            }
-          });
-          res.on("close", () => {
-            if (!res.writableEnded) {
-              abortController.abort();
-            }
-          });
           const result = await state.engine.handleChatCompletionStream(body, requestId, abortController.signal);
           res.setHeader("x-llm-router-original-model", originalModel ?? "");
           res.setHeader("x-llm-router-target-model", result.targetModel);
@@ -112,7 +105,7 @@ export function createHttpServer(state: AppState) {
           return;
         }
 
-        const result = await state.engine.handleChatCompletion(body, requestId);
+        const result = await state.engine.handleChatCompletion(body, requestId, abortController.signal);
         res.setHeader("x-llm-router-original-model", originalModel ?? "");
         res.setHeader("x-llm-router-target-model", result.targetModel);
         sendJson(res, 200, result.response);
@@ -263,7 +256,7 @@ async function sendEventStream(res: ServerResponse, stream: UpstreamStreamRespon
         break;
       }
       if (!res.write(Buffer.from(chunk))) {
-        await once(res, "drain");
+        await once(res, "drain", { signal: abortController.signal });
       }
     }
   } finally {

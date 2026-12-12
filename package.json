@@ -27,7 +27,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/server.js",
+    "start": "node dist/src/server.js",
     "dev": "tsx src/server.ts",
     "check": "npm run build && npm test",
     "test": "node --test --import tsx test/*.test.ts",

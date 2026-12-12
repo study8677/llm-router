@@ -48,7 +48,7 @@ export class RouterEngine {
     private readonly runtimeConfig: RuntimeConfigProvider = DEFAULT_RUNTIME_CONFIG
   ) {}
 
-  async handleChatCompletion(body: ChatCompletionRequest, requestId: string): Promise<{ response: unknown; targetModel: string; attempts: RouteAttempt[] }> {
+  async handleChatCompletion(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<{ response: unknown; targetModel: string; attempts: RouteAttempt[] }> {
     validateChatCompletionBody(body);
     if (body.stream === true) {
       throw new RouterError(400, "invalid_request_error", "Use handleChatCompletionStream for streaming requests");
@@ -59,7 +59,7 @@ export class RouterEngine {
         throw new RouterError(404, "model_not_found", `Model '${body.model}' was not found in upstream model list`);
       }
       const started = Date.now();
-      const response = await this.upstream.chatCompletions(body, requestId);
+      const response = await this.upstream.chatCompletions(body, requestId, signal);
       return {
         response,
         targetModel: body.model,
@@ -67,7 +67,7 @@ export class RouterEngine {
       };
     }
 
-    return this.handleAuto(body, body.model, requestId);
+    return this.handleAuto(body, body.model, requestId, signal);
   }
 
   async handleChatCompletionStream(
@@ -98,14 +98,15 @@ export class RouterEngine {
   private async handleAuto(
     originalBody: ChatCompletionRequest,
     virtualModel: VirtualModel,
-    requestId: string
+    requestId: string,
+    signal?: AbortSignal
   ): Promise<{ response: unknown; targetModel: string; attempts: RouteAttempt[] }> {
     const attempts: RouteAttempt[] = [];
     const excluded = new Set<string>();
     let lastError: UpstreamError | RouterError | undefined;
 
     for (let attempt = 0; attempt < this.config.autoMaxAttempts; attempt += 1) {
-      const decision = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded);
+      const decision = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded, signal);
       const finalRoute = finalizeRouterDecision(decision, candidateModelIds(this.registry, excluded));
       const targetModel = finalRoute.targetModel;
       const started = Date.now();
@@ -122,7 +123,7 @@ export class RouterEngine {
 
       try {
         const answerBody = buildAnswerBody(originalBody, finalRoute);
-        const response = await this.upstream.chatCompletions(answerBody, requestId);
+        const response = await this.upstream.chatCompletions(answerBody, requestId, signal);
         attempts.push({ targetModel, status: "success", reasoningEffort: finalRoute.reasoningEffort, durationMs: Date.now() - started });
         return { response, targetModel, attempts };
       } catch (error) {
@@ -140,7 +141,7 @@ export class RouterEngine {
             error: error.code,
             status: error.status
           });
-          if (!error.retryable) {
+          if (!error.retryable || signal?.aborted) {
             throw error;
           }
           continue;
@@ -166,7 +167,7 @@ export class RouterEngine {
     let lastError: UpstreamError | RouterError | undefined;
 
     for (let attempt = 0; attempt < this.config.autoMaxAttempts; attempt += 1) {
-      const decision = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded);
+      const decision = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded, signal);
       const finalRoute = finalizeRouterDecision(decision, candidateModelIds(this.registry, excluded));
       const targetModel = finalRoute.targetModel;
       const started = Date.now();
@@ -203,7 +204,7 @@ export class RouterEngine {
             error: error.code,
             status: error.status
           });
-          if (!error.retryable) {
+          if (!error.retryable || signal?.aborted) {
             throw error;
           }
           continue;
@@ -222,7 +223,8 @@ export class RouterEngine {
     originalBody: ChatCompletionRequest,
     virtualModel: VirtualModel,
     requestId: string,
-    excludedTargets: Set<string>
+    excludedTargets: Set<string>,
+    signal?: AbortSignal
   ): Promise<RouterDecision> {
     const configuredRouterModelId = this.runtimeConfig.get().routerModelId;
     const routerModel = this.resolveRouterModel();
@@ -273,7 +275,7 @@ export class RouterEngine {
       ]
     };
 
-    const response = await this.upstream.chatCompletions(routeBody, requestId);
+    const response = await this.upstream.chatCompletions(routeBody, requestId, signal);
     const decision = parseRouterDecision(response);
 
     if (!candidateModels.includes(decision.target_model)) {

@@ -21,7 +21,7 @@ export class UpstreamError extends Error {
 
 export interface UpstreamClient {
   listModels(): Promise<OpenAIModel[]>;
-  chatCompletions(body: ChatCompletionRequest, requestId: string): Promise<unknown>;
+  chatCompletions(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<unknown>;
   chatCompletionsStream(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<UpstreamStreamResponse>;
 }
 
@@ -34,16 +34,15 @@ export class FetchUpstreamClient implements UpstreamClient {
   constructor(private readonly config: AppConfig) {}
 
   async listModels(): Promise<OpenAIModel[]> {
-    const response = await this.request("/v1/models", { method: "GET" }, "models");
-    const body = await response.json().catch(() => undefined);
+    const body = await this.request("/v1/models", { method: "GET" }, readJson);
     if (!body || typeof body !== "object" || !Array.isArray((body as { data?: unknown }).data)) {
       throw new UpstreamError(502, "upstream_invalid_response", "Upstream /v1/models returned an invalid response", "api_error", false, body);
     }
     return (body as { data: OpenAIModel[] }).data;
   }
 
-  async chatCompletions(body: ChatCompletionRequest, requestId: string): Promise<unknown> {
-    const response = await this.request(
+  async chatCompletions(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<unknown> {
+    return this.request(
       "/v1/chat/completions",
       {
         method: "POST",
@@ -53,15 +52,13 @@ export class FetchUpstreamClient implements UpstreamClient {
         },
         body: JSON.stringify(body)
       },
-      requestId
+      readJson,
+      signal
     );
-    return response.json().catch(() => {
-      throw new UpstreamError(502, "upstream_invalid_response", "Upstream returned invalid JSON", "api_error", false);
-    });
   }
 
   async chatCompletionsStream(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<UpstreamStreamResponse> {
-    const response = await this.request(
+    return this.request(
       "/v1/chat/completions",
       {
         method: "POST",
@@ -71,21 +68,17 @@ export class FetchUpstreamClient implements UpstreamClient {
         },
         body: JSON.stringify(body)
       },
-      requestId,
+      (response, controller) => openStream(response, controller, this.config.upstreamTimeoutMs, signal),
       signal
     );
-
-    if (!response.body) {
-      throw new UpstreamError(502, "upstream_invalid_response", "Upstream returned an empty stream", "api_error", false);
-    }
-
-    return {
-      headers: response.headers,
-      body: response.body
-    };
   }
 
-  private async request(path: string, init: RequestInit, requestId: string, signal?: AbortSignal): Promise<Response> {
+  private async request<T>(
+    path: string,
+    init: RequestInit,
+    consume: (response: Response, controller: AbortController) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
     const controller = new AbortController();
     const fetchSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     const timeout = setTimeout(() => controller.abort(), this.config.upstreamTimeoutMs);
@@ -112,24 +105,80 @@ export class FetchUpstreamClient implements UpstreamClient {
         );
       }
 
-      return response;
+      // Keep the request deadline active until JSON or the first stream bytes arrive.
+      return await consume(response, controller);
     } catch (error) {
-      if (error instanceof UpstreamError) {
-        throw error;
-      }
       if (signal?.aborted) {
         throw new UpstreamError(499, "client_closed_request", "Client closed request", "api_error", false);
       }
-      if (error instanceof DOMException && error.name === "AbortError") {
-        throw new UpstreamError(408, "timeout_error", "Upstream request timed out", "timeout_error", true);
+      if (controller.signal.aborted) {
+        throw timeoutError(true);
+      }
+      if (error instanceof UpstreamError) {
+        throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
       throw new UpstreamError(502, "network_error", sanitizeErrorMessage(message), "api_error", true);
     } finally {
       clearTimeout(timeout);
-      void requestId;
     }
   }
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new UpstreamError(502, "upstream_invalid_response", "Upstream returned invalid JSON", "api_error", false);
+    }
+    throw error;
+  }
+}
+
+function timeoutError(retryable: boolean) {
+  return new UpstreamError(408, "timeout_error", "Upstream request timed out", "timeout_error", retryable);
+}
+
+async function openStream(
+  response: Response,
+  controller: AbortController,
+  idleMs: number,
+  signal?: AbortSignal
+): Promise<UpstreamStreamResponse> {
+  const reader = response.body?.getReader();
+  const first = await reader?.read();
+  if (!reader || !first || first.done) {
+    throw new UpstreamError(502, "upstream_invalid_response", "Upstream returned an empty stream", "api_error", true);
+  }
+
+  // Once bytes are available we must never switch models. Time only pending
+  // reads, so a slow downstream consumer does not trip the upstream deadline.
+  const body = new ReadableStream<Uint8Array>({
+    start(output) {
+      output.enqueue(first.value);
+    },
+    async pull(output) {
+      const timer = setTimeout(() => controller.abort(), idleMs);
+      try {
+        const next = await reader.read();
+        if (next.done) output.close();
+        else output.enqueue(next.value);
+      } catch (error) {
+        if (signal?.aborted) {
+          throw new UpstreamError(499, "client_closed_request", "Client closed request", "api_error", false);
+        }
+        if (controller.signal.aborted) throw timeoutError(false);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  }, { highWaterMark: 0 });
+  return { headers: response.headers, body };
 }
 
 function extractErrorMessage(body: unknown): string | undefined {
