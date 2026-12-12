@@ -177,6 +177,14 @@ x-llm-router-target-model
 
 模型池、价格、能力标签和重试行为都可以通过配置调整。配置入口见 [Configuration](docs/CONFIGURATION.md)。
 
+## 查看路由与回答各花了多少
+
+打开 `/admin` 的「本次运行的调用与费用」，或读取 [`GET /admin/usage`](docs/OPERATIONS.md#usage-and-cost-estimates)。自动路由和最终回答分开统计，每次回退都会再记一笔上游调用。可以看到哪个模型调用多、哪个环节频繁失败，以及多少次调用有足够数据估算费用。
+
+- 估算小计只覆盖同时具备有效 token 用量和已知单价的调用。未知费用显示为 `—`，账单以供应商为准。
+- SSE 只读取上游已有用量。若供应商支持，可在客户端传入 `"stream_options": {"include_usage": true}`。
+- 统计只保存在当前进程的内存里，重启清零。对外提供服务时请配置 `ROUTER_API_KEY`。
+
 ## 本地 Admin
 
 访问 `http://127.0.0.1:8787/admin` 可以配置 auto 路由第一跳使用的“路由模型”：

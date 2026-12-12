@@ -2,6 +2,7 @@ import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { AppConfig, ChatCompletionRequest, OpenAIModel, VIRTUAL_MODELS } from "./types.js";
+import { StreamUsage } from "./usage.js";
 import { RouterEngine } from "./routerEngine.js";
 import { ModelRegistry } from "./modelRegistry.js";
 import { FetchUpstreamClient, UpstreamClient, UpstreamError, UpstreamStreamResponse } from "./upstream.js";
@@ -55,6 +56,12 @@ export function createHttpServer(state: AppState) {
         return;
       }
 
+      if (req.method === "GET" && url.pathname === "/admin/usage") {
+        res.setHeader("cache-control", "no-store");
+        sendJson(res, 200, state.engine.usage.snapshot());
+        return;
+      }
+
       if (req.method === "GET" && (url.pathname === "/admin/config" || url.pathname === "/config/runtime")) {
         sendJson(res, 200, adminConfigResponse(state));
         return;
@@ -92,10 +99,18 @@ export function createHttpServer(state: AppState) {
           const result = await state.engine.handleChatCompletionStream(body, requestId, abortController.signal);
           res.setHeader("x-llm-router-original-model", originalModel ?? "");
           res.setHeader("x-llm-router-target-model", result.targetModel);
-          await sendEventStream(res, result.stream, abortController);
+          const usage = new StreamUsage();
+          let complete = false;
+          try {
+            await sendEventStream(res, result.stream, abortController, usage);
+            usage.finish();
+            complete = usage.done && !usage.failed && !abortController.signal.aborted;
+          } finally {
+            state.engine.usage.record("answer", result.targetModel, usage.tokens, !complete);
+          }
           logEvent({
             request_id: requestId,
-            event: "request_completed",
+            event: complete ? "request_completed" : "stream_incomplete",
             original_model: originalModel,
             target_model: result.targetModel,
             attempts: result.attempts,
@@ -243,7 +258,7 @@ function parseRouterModelId(body: unknown): string | undefined {
   return trimmed || undefined;
 }
 
-async function sendEventStream(res: ServerResponse, stream: UpstreamStreamResponse, abortController: AbortController): Promise<void> {
+async function sendEventStream(res: ServerResponse, stream: UpstreamStreamResponse, abortController: AbortController, usage: StreamUsage): Promise<void> {
   res.statusCode = 200;
   res.setHeader("content-type", stream.headers.get("content-type") ?? "text/event-stream; charset=utf-8");
   res.setHeader("cache-control", stream.headers.get("cache-control") ?? "no-cache");
@@ -255,6 +270,7 @@ async function sendEventStream(res: ServerResponse, stream: UpstreamStreamRespon
       if (res.writableEnded || abortController.signal.aborted) {
         break;
       }
+      usage.push(chunk);
       if (!res.write(Buffer.from(chunk))) {
         await once(res, "drain", { signal: abortController.signal });
       }

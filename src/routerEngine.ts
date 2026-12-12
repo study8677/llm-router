@@ -1,5 +1,6 @@
 import { RouterError } from "./errors.js";
 import { logEvent } from "./logger.js";
+import { UsageMeter } from "./usage.js";
 import { ModelRegistry } from "./modelRegistry.js";
 import { UpstreamClient, UpstreamError, UpstreamStreamResponse } from "./upstream.js";
 import { AppConfig, ChatCompletionRequest, PricedModel, RouteAttempt, RouterDecision, RuntimeConfigProvider, VirtualModel } from "./types.js";
@@ -33,7 +34,6 @@ Do not include markdown, comments, or extra keys.`;
 interface FinalRoute {
   targetModel: string;
   reasoningEffort?: string;
-  routeReason: string;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfigProvider = {
@@ -41,12 +41,16 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeConfigProvider = {
 };
 
 export class RouterEngine {
+  readonly usage: UsageMeter;
+
   constructor(
     private readonly config: AppConfig,
     private readonly upstream: UpstreamClient,
     private readonly registry: ModelRegistry,
     private readonly runtimeConfig: RuntimeConfigProvider = DEFAULT_RUNTIME_CONFIG
-  ) {}
+  ) {
+    this.usage = new UsageMeter(registry);
+  }
 
   async handleChatCompletion(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<{ response: unknown; targetModel: string; attempts: RouteAttempt[] }> {
     validateChatCompletionBody(body);
@@ -59,7 +63,8 @@ export class RouterEngine {
         throw new RouterError(404, "model_not_found", `Model '${body.model}' was not found in upstream model list`);
       }
       const started = Date.now();
-      const response = await this.upstream.chatCompletions(body, requestId, signal);
+      const response = await this.usage.json("answer", body.model, () =>
+        this.upstream.chatCompletions(body, requestId, signal));
       return {
         response,
         targetModel: body.model,
@@ -84,7 +89,7 @@ export class RouterEngine {
         throw new RouterError(404, "model_not_found", `Model '${requestedModel}' was not found in upstream model list`);
       }
       const started = Date.now();
-      const stream = await this.upstream.chatCompletionsStream(streamBody, requestId, signal);
+      const stream = await this.startStream(requestedModel, streamBody, requestId, signal);
       return {
         stream,
         targetModel: requestedModel,
@@ -93,6 +98,16 @@ export class RouterEngine {
     }
 
     return this.handleAutoStream(streamBody, requestedModel, requestId, signal);
+  }
+
+  private async startStream(model: string, body: ChatCompletionRequest, requestId: string, signal?: AbortSignal) {
+    try {
+      // Successful starts are accounted for once the HTTP layer consumes the stream.
+      return await this.upstream.chatCompletionsStream(body, requestId, signal);
+    } catch (error) {
+      this.usage.record("answer", model, undefined, true);
+      throw error;
+    }
   }
 
   private async handleAuto(
@@ -117,13 +132,13 @@ export class RouterEngine {
         target_model: targetModel,
         task_type: decision.task_type,
         difficulty: decision.difficulty,
-        reasoning_effort: finalRoute.reasoningEffort,
-        route_reason: finalRoute.routeReason
+        reasoning_effort: finalRoute.reasoningEffort
       });
 
       try {
         const answerBody = buildAnswerBody(originalBody, finalRoute);
-        const response = await this.upstream.chatCompletions(answerBody, requestId, signal);
+        const response = await this.usage.json("answer", targetModel, () =>
+          this.upstream.chatCompletions(answerBody, requestId, signal));
         attempts.push({ targetModel, status: "success", reasoningEffort: finalRoute.reasoningEffort, durationMs: Date.now() - started });
         return { response, targetModel, attempts };
       } catch (error) {
@@ -179,14 +194,13 @@ export class RouterEngine {
         task_type: decision.task_type,
         difficulty: decision.difficulty,
         reasoning_effort: finalRoute.reasoningEffort,
-        route_reason: finalRoute.routeReason,
         stream: true
       });
 
       try {
         const answerBody = buildAnswerBody(originalBody, finalRoute);
         answerBody.stream = true;
-        const stream = await this.upstream.chatCompletionsStream(answerBody, requestId, signal);
+        const stream = await this.startStream(targetModel, answerBody, requestId, signal);
         attempts.push({ targetModel, status: "success", reasoningEffort: finalRoute.reasoningEffort, durationMs: Date.now() - started });
         return { stream, targetModel, attempts };
       } catch (error) {
@@ -275,7 +289,8 @@ export class RouterEngine {
       ]
     };
 
-    const response = await this.upstream.chatCompletions(routeBody, requestId, signal);
+    const response = await this.usage.json("router", routerModel.model.id, () =>
+      this.upstream.chatCompletions(routeBody, requestId, signal));
     const decision = parseRouterDecision(response);
 
     if (!candidateModels.includes(decision.target_model)) {
@@ -291,8 +306,7 @@ export class RouterEngine {
       task_type: decision.task_type,
       difficulty: decision.difficulty,
       reasoning_effort: decision.reasoning_effort,
-      confidence: decision.confidence,
-      reason: decision.reason
+      confidence: decision.confidence
     });
 
     return decision;
@@ -533,8 +547,7 @@ function finalizeRouterDecision(decision: RouterDecision, candidates: string[]):
 
   return {
     targetModel: decision.target_model,
-    reasoningEffort: normalizeReasoningEffort(decision.reasoning_effort),
-    routeReason: decision.reason
+    reasoningEffort: normalizeReasoningEffort(decision.reasoning_effort)
   };
 }
 

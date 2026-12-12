@@ -4,6 +4,13 @@ All notable changes to LLM Router will be documented in this file.
 
 The project follows a lightweight changelog style until the first stable release.
 
+## Unreleased
+
+- Added per-model usage, routing overhead, failure counts and partial cost estimates in Admin and `GET /admin/usage`.
+- Kept SSE payloads intact and removed free-form routing explanations from logs.
+- Applied upstream deadlines through response bodies and first stream bytes, with cancellation on disconnect.
+- Corrected the compiled entry point for `npm start`.
+
 ## 0.1.1
 
 - Added local Admin page at `/admin`.

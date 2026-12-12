@@ -123,6 +123,16 @@ export function adminPageHtml(): string {
     .model-row:first-child { border-top: 0; }
     .model-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
     .price { color: var(--muted); font-size: 12px; text-align: right; }
+    .usage { margin-top: 16px; }
+    .usage-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .usage-head h2 { margin: 0; }
+    .usage-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin: 18px 0; }
+    .usage-overview strong { display: block; font-size: 22px; font-weight: 650; }
+    .usage-scroll { overflow-x: auto; }
+    .usage table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .usage td, .usage th { text-align: right; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+    .usage td:first-child, .usage th:first-child, .usage td:nth-child(2), .usage th:nth-child(2) { text-align: left; }
+    .usage th { color: var(--muted); font-size: 12px; }
     @media (max-width: 840px) {
       header { display: block; }
       .top-actions { justify-content: flex-start; margin-top: 14px; }
@@ -198,6 +208,29 @@ export function adminPageHtml(): string {
       </aside>
     </section>
 
+    <section class="panel usage" aria-labelledby="usageTitle">
+      <div class="usage-head">
+        <h2 id="usageTitle">本次运行的调用与费用</h2>
+        <button type="button" id="refreshUsage">刷新用量</button>
+      </div>
+      <p class="hint" id="usageStatus" aria-live="polite">正在读取用量…</p>
+      <div id="usageContent" hidden>
+        <div class="usage-overview">
+          <div>上游调用<strong id="callCount"></strong></div>
+          <div>失败或中断<strong id="failedCount"></strong></div>
+          <div>可估算调用<strong id="pricedCount"></strong></div>
+          <div>已知费用小计（估算）<strong id="estimate"></strong></div>
+        </div>
+        <div class="usage-scroll">
+          <table aria-label="分模型用量">
+            <thead><tr><th>环节</th><th>模型</th><th>调用</th><th>失败</th><th>输入 / 输出 token</th><th>可估算</th><th>价格来源</th><th>估算小计</th></tr></thead>
+            <tbody id="usageRows"></tbody>
+          </table>
+        </div>
+        <p class="hint">路由、回答和重试单独计数。小计只含有用量和价格的调用，实际费用以供应商账单为准。</p>
+      </div>
+    </section>
+
     <section class="panel" style="margin-top:16px">
       <h2>上游模型</h2>
       <div id="models" class="models"></div>
@@ -215,6 +248,7 @@ export function adminPageHtml(): string {
     apiKeyInput.value = localStorage.getItem("llm-router-admin-key") || "";
     document.getElementById("saveButton").addEventListener("click", saveConfig);
     document.getElementById("refreshButton").addEventListener("click", loadConfig);
+    document.getElementById("refreshUsage").addEventListener("click", loadUsage);
     apiKeyInput.addEventListener("change", () => {
       localStorage.setItem("llm-router-admin-key", apiKeyInput.value);
       loadConfig();
@@ -227,6 +261,7 @@ export function adminPageHtml(): string {
 
     async function loadConfig() {
       setMessage("", "");
+      loadUsage();
       const response = await fetch("/admin/config", { headers: headers() });
       if (response.status === 401) {
         apiKeyField.hidden = false;
@@ -241,6 +276,54 @@ export function adminPageHtml(): string {
       state.config = await response.json();
       state.models = state.config.models || [];
       render();
+    }
+
+    function money(value) {
+      if (value === null) return "—";
+      return value > 0 && value < 0.000001 ? "< $0.000001" : "$" + value.toFixed(6);
+    }
+
+    let usageRequest = 0;
+    async function loadUsage() {
+      const version = ++usageRequest;
+      const content = document.getElementById("usageContent");
+      const status = document.getElementById("usageStatus");
+      content.hidden = true;
+      status.textContent = "正在读取用量…";
+      try {
+        const response = await fetch("/admin/usage", { headers: headers() });
+        if (!response.ok) throw new Error("读取用量失败，请检查访问权限后重试。");
+        const { since, totals, by_model } = await response.json();
+        if (version !== usageRequest) return;
+        const start = new Date(since).toLocaleString();
+        if (!totals.calls) {
+          status.textContent = "自 " + start + " 启动以来，暂无已结束的模型调用。";
+          return;
+        }
+        status.textContent = "自 " + start + " 起，缺少用量 " + totals.missing_usage_calls +
+          " 次，有用量但缺价格 " + totals.unpriced_calls + " 次。服务重启后统计清零。";
+        document.getElementById("callCount").textContent = totals.calls;
+        document.getElementById("failedCount").textContent = totals.failed_calls;
+        document.getElementById("pricedCount").textContent = totals.priced_calls + " / " + totals.calls;
+        document.getElementById("estimate").textContent = money(totals.known_estimate_usd);
+        const rows = document.getElementById("usageRows");
+        rows.replaceChildren();
+        for (const row of by_model) {
+          const tr = document.createElement("tr");
+          const tokens = row.priced_calls + row.unpriced_calls ? row.prompt_tokens + " / " + row.completion_tokens : "—";
+          const source = row.price_source === "catalog" ? "本地目录" : row.price_source === "upstream" ? "上游" : "未知";
+          for (const value of [row.stage === "router" ? "路由" : "回答", row.model, row.calls, row.failed_calls,
+              tokens, row.priced_calls + " / " + row.calls, source, money(row.known_estimate_usd)]) {
+            const td = document.createElement("td");
+            td.textContent = value;
+            tr.appendChild(td);
+          }
+          rows.appendChild(tr);
+        }
+        content.hidden = false;
+      } catch {
+        if (version === usageRequest) status.textContent = "无法读取用量，请检查连接和访问权限后重试。";
+      }
     }
 
     async function saveConfig() {
