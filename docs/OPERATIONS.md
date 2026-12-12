@@ -15,6 +15,8 @@ cp .env.example .env
 docker compose up --build
 ```
 
+The runtime runs as the unprivileged `node` user. Compose persists relative router settings under `/var/lib/llm-router/state` in the `router-data` volume. A failed save leaves the previous model active. Usage counters remain process-local.
+
 ## Health check
 
 ```bash
@@ -44,6 +46,8 @@ Each finished call falls into one category:
 | `priced_calls` | Both token counts and usable rates were available. |
 
 `known_estimate_usd` sums **only** the priced calls, using the existing registry rates per million input and output tokens. It is `null` until at least one call is priced. Check `priced_calls / calls` before comparing totals. `price_source` identifies an upstream or catalog rate. The estimate excludes provider-specific billing adjustments such as caching, tiering, discounts and failed-call charges.
+
+Explicit `input_cost_per_million` and `output_cost_per_million` values take priority and keep their declared units. Generic relay rates still use the existing unit heuristic. Malformed or negative rates are ignored. Verify relay units before comparing spend.
 
 For SSE, the router reads the last valid usage block without modifying the request or response. A client can opt into `stream_options.include_usage` if its relay supports that option. Lines longer than 65,536 characters are forwarded but ignored for metering. Aggregates contain no prompts, generated text or keys. They reset on restart and cover only one server process.
 

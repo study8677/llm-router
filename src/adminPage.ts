@@ -149,10 +149,12 @@ export function adminPageHtml(): string {
         <p class="subtitle">配置本地 auto 路由行为。默认使用最便宜的已知价格模型做路由，也可以手动指定一个上游模型。</p>
       </div>
       <div class="top-actions">
-        <a class="link-button" href="/v1/models" target="_blank" rel="noreferrer">Models</a>
-        <a class="link-button" href="/health" target="_blank" rel="noreferrer">Health</a>
+        <a class="link-button" href="#upstreamModels">模型列表</a>
+        <button type="button" id="checkHealth">健康检查</button>
       </div>
     </header>
+
+    <p id="healthStatus" role="status" hidden></p>
 
     <section class="grid">
       <div class="panel">
@@ -232,7 +234,7 @@ export function adminPageHtml(): string {
     </section>
 
     <section class="panel" style="margin-top:16px">
-      <h2>上游模型</h2>
+      <h2 id="upstreamModels">上游模型</h2>
       <div id="models" class="models"></div>
     </section>
   </main>
@@ -246,6 +248,26 @@ export function adminPageHtml(): string {
     const modePill = document.getElementById("modePill");
 
     apiKeyInput.value = localStorage.getItem("llm-router-admin-key") || "";
+    document.getElementById("checkHealth").addEventListener("click", async () => {
+      const status = document.getElementById("healthStatus");
+      status.hidden = false;
+      status.textContent = "检查中…";
+      try {
+        const response = await fetch("/health", { headers: headers(), cache: "no-store" });
+        if (response.status === 401) {
+          apiKeyField.hidden = false;
+          status.textContent = "请先填写有效的 ROUTER_API_KEY。";
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const info = await response.json();
+        if (info.status !== "ok") throw new Error();
+        status.textContent = "路由服务运行中，启动时已加载 " + info.models + " 个模型。";
+      } catch {
+        status.textContent = "健康检查失败，请检查本地服务。";
+      }
+    });
+
     document.getElementById("saveButton").addEventListener("click", saveConfig);
     document.getElementById("refreshButton").addEventListener("click", loadConfig);
     document.getElementById("refreshUsage").addEventListener("click", loadUsage);

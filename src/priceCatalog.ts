@@ -49,11 +49,11 @@ const CATALOG: CatalogEntry[] = [
 ];
 
 function numberFromUnknown(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
     return value;
   }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number.parseFloat(value);
+  if (typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) {
+    const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
@@ -74,13 +74,19 @@ function maybePerTokenToPerMillion(value: number): number {
   return value > 0 && value < 0.001 ? value * 1_000_000 : value;
 }
 
+function readRate(perMillion: unknown, candidates: unknown[]): number | undefined {
+  const explicit = numberFromUnknown(perMillion);
+  if (explicit !== undefined) return explicit;
+  const ambiguous = candidates.map(numberFromUnknown).find((value) => value !== undefined);
+  return ambiguous === undefined ? undefined : maybePerTokenToPerMillion(ambiguous);
+}
+
 function priceFromUpstream(model: OpenAIModel): ModelPrice | undefined {
   const inputCandidates = [
     getPath(model, ["pricing", "prompt"]),
     getPath(model, ["pricing", "input"]),
     getPath(model, ["pricing", "input_price"]),
     getPath(model, ["input_price"]),
-    getPath(model, ["input_cost_per_million"]),
     getPath(model, ["prompt_price"])
   ];
   const outputCandidates = [
@@ -88,20 +94,19 @@ function priceFromUpstream(model: OpenAIModel): ModelPrice | undefined {
     getPath(model, ["pricing", "output"]),
     getPath(model, ["pricing", "output_price"]),
     getPath(model, ["output_price"]),
-    getPath(model, ["output_cost_per_million"]),
     getPath(model, ["completion_price"])
   ];
 
-  const input = inputCandidates.map(numberFromUnknown).find((value) => value !== undefined);
-  const output = outputCandidates.map(numberFromUnknown).find((value) => value !== undefined);
+  const input = readRate(model.input_cost_per_million, inputCandidates);
+  const output = readRate(model.output_cost_per_million, outputCandidates);
 
   if (input === undefined || output === undefined) {
     return undefined;
   }
 
   return {
-    inputUsdPer1MTokens: maybePerTokenToPerMillion(input),
-    outputUsdPer1MTokens: maybePerTokenToPerMillion(output),
+    inputUsdPer1MTokens: input,
+    outputUsdPer1MTokens: output,
     source: "upstream"
   };
 }
