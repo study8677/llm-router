@@ -126,3 +126,119 @@ test("SSE bytes and request options are untouched, unknown and incomplete usage 
   assert.equal(totals.missing_usage_calls, 1);
   assert.equal(totals.known_estimate_usd, 48 / 1_000_000);
 });
+
+test("client-aborted mid-stream SSE request is counted once as failed and never double-billed", async (t) => {
+  let streamCancelled = false;
+  let releaseHold!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    releaseHold = resolve;
+  });
+  t.after(() => releaseHold());
+
+  const url = await serverFor(t, {
+    async chatCompletionsStream() {
+      const encoder = new TextEncoder();
+      return {
+        headers: new Headers({ "content-type": "text/event-stream" }),
+        body: new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'));
+            controller.enqueue(encoder.encode('data: {"usage":{"prompt_tokens":100,"completion_tokens":20}}\n\n'));
+            await hold;
+          },
+          cancel() {
+            streamCancelled = true;
+            releaseHold();
+          }
+        })
+      };
+    }
+  });
+
+  const abortController = new AbortController();
+  const response = await fetch(url + "/v1/chat/completions", {
+    method: "POST",
+    headers: auth,
+    signal: abortController.signal,
+    body: JSON.stringify({ model: "b", stream: true, messages: [{ role: "user", content: "hello" }] })
+  });
+  const reader = response.body!.getReader();
+  const firstChunk = await reader.read();
+  assert.equal(firstChunk.done, false);
+
+  abortController.abort();
+  await reader.cancel().catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  releaseHold();
+
+  const snapshot = await (await fetch(url + "/admin/usage", { headers: auth })).json() as {
+    totals: {
+      calls: number;
+      failed_calls: number;
+      priced_calls: number;
+      missing_usage_calls: number;
+      unpriced_calls: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      known_estimate_usd: number | null;
+    };
+  };
+  assert.equal(streamCancelled, true);
+  assert.equal(snapshot.totals.calls, 1);
+  assert.equal(snapshot.totals.failed_calls, 1);
+  assert.equal(snapshot.totals.priced_calls, 0);
+  assert.equal(snapshot.totals.missing_usage_calls, 0);
+  assert.equal(snapshot.totals.unpriced_calls, 0);
+  assert.equal(snapshot.totals.prompt_tokens, 0);
+  assert.equal(snapshot.totals.completion_tokens, 0);
+  assert.equal(snapshot.totals.known_estimate_usd, null);
+});
+
+test("client-aborted pre-first-byte auto stream is recorded once without retry or double-billing", async (t) => {
+  let streamCalls = 0;
+  const url = await serverFor(t, {
+    async chatCompletions(body) {
+      if (body.response_format) {
+        return {
+          choices: [{ message: { content: JSON.stringify({ target_model: "b", confidence: 1, reason: "ok" }) } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 }
+        };
+      }
+      throw new Error("unexpected JSON answer");
+    },
+    async chatCompletionsStream(_body, _requestId, signal) {
+      streamCalls++;
+      return await new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(new UpstreamError(499, "client_closed_request", "Client closed request", "api_error", false));
+        });
+      });
+    }
+  });
+
+  const abortController = new AbortController();
+  const pending = fetch(url + "/v1/chat/completions", {
+    method: "POST",
+    headers: auth,
+    signal: abortController.signal,
+    body: JSON.stringify({ model: "auto", stream: true, messages: [{ role: "user", content: "hello" }] })
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  abortController.abort();
+  await assert.rejects(pending);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const { totals, by_model } = await (await fetch(url + "/admin/usage", { headers: auth })).json() as {
+    totals: { calls: number; failed_calls: number; priced_calls: number };
+    by_model: Array<{ stage: string; model: string; calls: number; failed_calls: number }>;
+  };
+  assert.equal(streamCalls, 1);
+  assert.equal(totals.calls, 2); // 1 router call + 1 aborted answer start
+  assert.equal(totals.failed_calls, 1);
+  assert.equal(totals.priced_calls, 1); // only the completed router call
+  assert.deepEqual(
+    by_model.map((r) => [r.stage, r.model, r.calls, r.failed_calls]),
+    [["router", "a", 1, 0], ["answer", "b", 1, 1]]
+  );
+});

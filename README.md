@@ -2,7 +2,9 @@
 
 # LLM Router
 
-**把普通 OpenAI-compatible 中转站，升级成会自动选模型的本地 AI Gateway。**
+**Turn any OpenAI-compatible relay into an intelligent local AI gateway with automatic model routing.**
+
+[English](README.md) | [简体中文](README_CN.md)
 
 [![CI](https://github.com/study8677/llm-router/actions/workflows/ci.yml/badge.svg)](https://github.com/study8677/llm-router/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -12,28 +14,45 @@
 
 `auto` / `auto-coding` / `auto-longtext`
 
-[快速开始](#3-分钟启动) · [虚拟模型](#虚拟模型) · [架构](#架构) · [路由策略](#路由策略) · [Docker](#docker) · [文档](#文档)
+[Offline Demo](#offline-demo-no-api-key-needed) · [Quick Start](#3-minute-quick-start) · [Virtual Models](#virtual-models) · [Architecture](#architecture) · [Docker](#docker) · [Docs](#documentation)
 
 </div>
 
-LLM Router 运行在你的客户端和上游中转站之间。客户端继续使用熟悉的 `/v1/chat/completions`，只需要把模型名写成 `auto`、`auto-coding` 或 `auto-longtext`，路由器会根据请求内容、模型价格、能力约束和失败重试策略，选择更合适的真实模型。
+LLM Router sits between your client/SDK and an existing OpenAI-compatible upstream relay. Your client keeps calling `/v1/chat/completions` as usual—just set the model to `auto`, `auto-coding`, or `auto-longtext`. The router inspects request intent, model pricing, capability hints, and fallback policy to pick the right real model.
 
 ```text
 Client / SDK  ->  LLM Router  ->  your existing OpenAI-compatible relay
 model=auto        local policy      selected real model
 ```
 
-适合已经有 `base_url` 和 API Key，但不想每次手动切模型的人：简单任务尽量便宜，复杂 coding、长文本推理、架构规划和安全 review 不为了省钱牺牲质量。
+Built for developers who already have a `base_url` and API key and want simple tasks to stay cheap while hard coding, long-context reasoning, architecture planning, and security reviews get frontier quality.
 
-## 你会得到什么
+## What You Get
 
-- **一个统一入口**：客户端只配一次 `base_url=http://127.0.0.1:8787/v1`。
-- **三个虚拟模型**：`auto`、`auto-coding`、`auto-longtext` 覆盖日常、工程和长文本场景。
-- **OpenAI 兼容**：支持 Chat Completions、SSE streaming、tools/function calling 和多模态透传。
-- **成本感知路由**：路由模型只负责决策，回答仍由被选中的真实模型完成。
-- **可观测 fallback**：响应 header 和结构化日志记录原始模型、目标模型、路由过程和重试。
+- **One stable endpoint**: Point any client to `base_url=http://127.0.0.1:8787/v1`.
+- **Three virtual models**: `auto`, `auto-coding`, and `auto-longtext` for general, engineering, and long-text workloads.
+- **OpenAI-compatible**: Supports Chat Completions, verbatim SSE streaming, tools/function calling, and multimodal passthrough.
+- **Cost-aware routing**: The router model only outputs a JSON routing decision; the final answer is always a separate upstream call.
+- **Observable fallback**: Response headers, process-local `/admin/usage` estimates, and structured JSON logs trace every route and retry.
 
-## 3 分钟启动
+## Offline Demo (No API Key Needed)
+
+Want to try the real router, Admin UI, SSE streaming, and usage metering completely offline without `.env` or any external LLM calls?
+
+```bash
+npm ci
+npm run demo
+```
+
+This starts the real `llm-router` server alongside an in-process loopback mock upstream on random `127.0.0.1` ports (`[MOCK OFFLINE DEMO]` responses only; ignores `.env`). Open the printed `/admin` URL in your browser or run the printed `curl` commands. Press `Ctrl+C` to stop and automatically clean up the temporary config directory.
+
+To run an automated non-interactive end-to-end verification and exit cleanly:
+
+```bash
+npm run demo -- --check
+```
+
+## 3-Minute Quick Start
 
 ```bash
 git clone https://github.com/study8677/llm-router.git
@@ -42,55 +61,55 @@ npm install
 cp .env.example .env
 ```
 
-编辑 `.env`，填入你已有的上游中转站：
+Edit `.env` with your upstream relay:
 
 ```bash
 UPSTREAM_BASE_URL=https://your-relay.example.com
 UPSTREAM_API_KEY=sk-your-upstream-key
 ```
 
-启动服务：
+Build and start:
 
 ```bash
 npm run build
 npm start
 ```
 
-打开本地配置页：
+Open the local Admin page:
 
 ```text
 http://127.0.0.1:8787/admin
 ```
 
-这里可以查看上游模型、当前生效的路由模型，并把 `auto` 使用的路由模型从“自动选择最便宜已知价格模型”改成“手动指定某个模型”。配置会保存到 `.llm-router.local.json`。
+From `/admin`, you can inspect upstream models, switch the `auto` router model between cheapest known-price automatic selection and a manual override, and view process-local call/cost breakdowns. Settings persist to `.llm-router.local.json` (failed disk writes keep the previous active model intact).
 
-客户端改成：
+Point your client to:
 
 ```bash
 base_url=http://127.0.0.1:8787/v1
-api_key=任意值
+api_key=any-placeholder
 model=auto
 ```
 
-如果设置了 `ROUTER_API_KEY`，客户端的 `api_key` 需要填写这个本地代理 Key。
+If `ROUTER_API_KEY` is set, clients and `/admin` API requests must provide that local key (`Authorization: Bearer <ROUTER_API_KEY>` or `x-router-api-key`).
 
-## 虚拟模型
+## Virtual Models
 
 ### `auto`
 
-通用入口，适合问答、翻译、改写、推理、简单分析和大多数日常请求。简单任务优先低成本模型，困难推理会升到更强模型。
+General-purpose entry point for Q&A, translation, rewriting, reasoning, and daily requests. Simple tasks prefer low-cost models; complex reasoning escalates to stronger models.
 
 ### `auto-coding`
 
-工程入口，适合代码生成、debug、架构设计、repo 级规划、PR review 和安全分析。简单代码任务可以走 coding specialist，复杂工程任务会倾向最强模型。
+Engineering entry point for code generation, debugging, architecture planning, repo-wide migrations, PR reviews, and security analysis. Simple coding uses a coding specialist when available; complex engineering escalates to the strongest frontier model.
 
 ### `auto-longtext`
 
-长文本入口，适合总结、抽取、合同/文档分析、长上下文推理。简单抽取优先低成本长上下文模型，复杂分析会选择更强推理模型。
+Long-context entry point for summarization, extraction, contract/document analysis, and multi-document reasoning. Simple extraction uses a low-cost long-context model; complex analysis picks a stronger reasoning model.
 
-你也可以继续传真实模型 ID。真实模型会直接转发，不经过路由模型。
+Passing any real upstream model ID directly bypasses the router model and forwards straight to the upstream relay.
 
-## 架构
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -102,30 +121,30 @@ flowchart LR
   AnswerModel --> Client
 ```
 
-路由是两阶段完成的：
+Routing happens in two isolated stages:
 
-1. 路由模型读取原始请求、候选模型、价格、能力提示和当前虚拟模式，输出结构化路由决策。默认使用最便宜且价格已知的模型，也可以在本地 Admin 页手动指定。
-2. 回答模型独立处理原始请求。即使路由模型和回答模型是同一个 ID，也会再调用一次，不复用路由内容。
+1. The router model receives the sanitized routing payload, candidate models, pricing, capability hints, and virtual model intent, returning strict routing JSON. By default this uses the cheapest model with a valid known price (malformed, negative, or missing prices cannot win automatic selection and are never billed as free).
+2. The target answer model independently processes the original request. Even if the router model and target model share the same ID, the answer call is always executed separately.
 
-遇到 timeout、network error、`429`、`5xx` 时，自动路由会按配置重新路由并重试。流式响应只有在上游还没吐出 chunk 前才能 fallback；一旦已经发给客户端，就不能安全换模型。
+On timeout, network error, `429`, or `5xx`, auto routing retries with a different candidate up to `AUTO_MAX_ATTEMPTS`. Streaming responses only fall back before the first upstream bytes are sent; client disconnects cancel upstream requests and count incomplete streams once without double-billing.
 
-更多细节见 [Architecture](docs/ARCHITECTURE.md) 和 [Routing Behavior](docs/ROUTING_BEHAVIOR.md)。
+See [Architecture](docs/ARCHITECTURE.md) and [Routing Behavior](docs/ROUTING_BEHAVIOR.md) for details.
 
 ## API
 
-健康检查：
+Health check:
 
 ```bash
 curl http://localhost:8787/health
 ```
 
-模型列表：
+Model list:
 
 ```bash
 curl http://localhost:8787/v1/models
 ```
 
-自动路由：
+Auto routing:
 
 ```bash
 curl http://localhost:8787/v1/chat/completions \
@@ -136,7 +155,7 @@ curl http://localhost:8787/v1/chat/completions \
   }'
 ```
 
-流式自动路由：
+Streaming auto routing:
 
 ```bash
 curl -N http://localhost:8787/v1/chat/completions \
@@ -148,7 +167,7 @@ curl -N http://localhost:8787/v1/chat/completions \
   }'
 ```
 
-响应 header 会暴露关键路由信息：
+Response headers expose routing metadata:
 
 ```text
 x-llm-router-request-id
@@ -156,53 +175,49 @@ x-llm-router-original-model
 x-llm-router-target-model
 ```
 
-## 能力矩阵
+## Capability Matrix
 
-| 类型 | 当前支持 |
+| Category | Current Support |
 | --- | --- |
-| OpenAI-compatible API | `POST /v1/chat/completions`、`GET /v1/models`、`GET /health` |
-| Chat Completions | 普通响应、SSE streaming、auto fallback |
-| 请求透传 | tools / function calling、多模态 Chat Completions |
-| 计划中 | `/v1/embeddings`、`/v1/responses`、Anthropic Messages API |
+| OpenAI-compatible API | `POST /v1/chat/completions`, `GET /v1/models`, `GET /health` |
+| Chat Completions | JSON responses, verbatim SSE streaming, auto fallback |
+| Request passthrough | `tools` / `function_calling`, multimodal Chat Completions |
+| Planned | `/v1/embeddings`, `/v1/responses`, Anthropic Messages API |
 
-## 路由策略
+## Routing Policy
 
-默认策略偏向“简单任务省成本，复杂任务保质量”：
+The default policy balances cost on simple tasks with quality on hard ones:
 
-- 简单聊天、改写、翻译、短问答：优先 `gpt-5.4-mini` 或其他低成本可用模型。
-- 简单代码、小段代码生成、语法帮助、直接 bug 修复：倾向 `gpt-5.3-codex`。
-- 困难 coding、架构规划、repo 级迁移、复杂 debug、PR/安全 review：倾向最强前沿模型，例如 `gpt-5.5`，并使用 `xhigh`。
-- 简单长文本抽取或总结：选择低成本且长上下文可用的模型。
-- 复杂长文本推理、高风险分析：选择最强前沿模型，并使用 `high` 或 `xhigh`。
+- Simple chat, rewriting, translation, short Q&A: prefers `gpt-5.4-mini` or other low-cost capable models.
+- Simple coding, small snippets, syntax help, direct bug fixes: prefers `gpt-5.3-codex`.
+- Hard coding, architecture planning, repo-wide migrations, complex debugging, PR/security reviews: prefers the strongest frontier model (such as `gpt-5.5`) with `xhigh` reasoning effort.
+- Simple long-text extraction or summarization: selects a low-cost long-context model.
+- Complex long-context reasoning or high-risk analysis: selects the strongest frontier model with `high` or `xhigh`.
 
-模型池、价格、能力标签和重试行为都可以通过配置调整。配置入口见 [Configuration](docs/CONFIGURATION.md)。
+See [Configuration](docs/CONFIGURATION.md) for environment variables and policy tuning.
 
-## 查看路由与回答各花了多少
+## Usage & Cost Tracking
 
-打开 `/admin` 的「本次运行的调用与费用」，或读取 [`GET /admin/usage`](docs/OPERATIONS.md#usage-and-cost-estimates)。自动路由和最终回答分开统计，每次回退都会再记一笔上游调用。可以看到哪个模型调用多、哪个环节频繁失败，以及多少次调用有足够数据估算费用。
+Open the "本次运行的调用与费用" panel on `/admin` or query [`GET /admin/usage`](docs/OPERATIONS.md#usage-and-cost-estimates). Router calls, answer calls, and fallback retries are tracked separately:
 
-- 估算小计只覆盖同时具备有效 token 用量和已知单价的调用。未知费用显示为 `—`，账单以供应商为准。
-- SSE 只读取上游已有用量。若供应商支持，可在客户端传入 `"stream_options": {"include_usage": true}`。
-- 统计只保存在当前进程的内存里，重启清零。对外提供服务时请配置 `ROUTER_API_KEY`。
+- `known_estimate_usd` sums **only** completed calls with both valid token counts and valid pricing. Unpriced or incomplete calls are never treated as `$0`.
+- Explicit `input_cost_per_million` / `output_cost_per_million` upstream fields preserve their declared per-million units (including small rates like `0.0005`).
+- For SSE, the router observes upstream usage blocks verbatim without injecting `stream_options`; clients may pass `"stream_options": {"include_usage": true}` if supported by their relay.
+- Counters are process-local in memory and reset on restart. Configure `ROUTER_API_KEY` whenever exposing the service beyond trusted localhost clients.
 
-## 本地 Admin
+## Local Admin
 
-访问 `http://127.0.0.1:8787/admin` 可以配置 auto 路由第一跳使用的“路由模型”：
+Visit `http://127.0.0.1:8787/admin` to inspect models, check health/usage, and choose the router model for `auto`, `auto-coding`, and `auto-longtext`:
 
-- **自动选择**：默认模式，从上游模型列表中选择价格已知且最便宜的模型做路由。
-- **手动指定**：固定使用你选择的某个上游模型做路由，适合你希望路由判断也更聪明的场景。
-- 如果设置了 `ROUTER_API_KEY`，页面会要求输入这个本地 Key 才能读取或保存配置。
+- **Automatic**: uses the cheapest model with valid known pricing.
+- **Manual**: pins a chosen upstream model as the router model.
+- **Authentication**: when `ROUTER_API_KEY` is configured, the HTML shell loads locally while `/health`, `/admin/config`, `/admin/usage`, and `/v1/*` enforce Bearer or `x-router-api-key` auth.
 
-这只影响路由判断模型，不会把它当成最终回答复用。最终回答仍然由路由 JSON 选出的目标模型单独调用。
+## Multimodal & Tool Calling
 
-## 多模态和工具调用
-
-LLM Router 会尽量保持最终请求和原始客户端请求一致：
-
-- `tools`、`tool_choice`、`parallel_tool_calls`、旧版 `functions`、`function_call` 会透传给最终模型。
-- 工具调用和多模态请求会在内部路由 payload 里带上 `required_capabilities`。
-- 多模态最终请求会原样转发。
-- 内部路由请求会把 base64 图片、超长 base64 字符串和超长 URL 替换成元数据，避免路由模型上下文被图片 payload 撑爆。
+- `tools`, `tool_choice`, `parallel_tool_calls`, legacy `functions`, and `function_call` pass through to the selected model.
+- Tool-calling and vision inputs populate `required_capabilities` in the internal routing payload.
+- Final multimodal payloads are forwarded verbatim; during routing, base64 data URLs and oversized base64/URL strings are replaced with metadata so the router model context stays compact.
 
 ## Docker
 
@@ -211,44 +226,40 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Docker 和生产运行建议见 [Operations](docs/OPERATIONS.md)。
+The container runs as the unprivileged `node` user with `/app` read-only and persists relative runtime config files inside `/var/lib/llm-router/state` (backed by the `router-data` volume), so Admin settings survive container restarts. See [Operations](docs/OPERATIONS.md) for deployment details.
 
-## 文档
+## Documentation
 
-- [Configuration](docs/CONFIGURATION.md)：环境变量、模型池、fallback 和认证配置。
-- [Routing Behavior](docs/ROUTING_BEHAVIOR.md)：路由输入、决策、失败重试和边界行为。
-- [Client Examples](docs/CLIENTS.md)：常见客户端接入方式。
-- [Architecture](docs/ARCHITECTURE.md)：两阶段路由和内部数据流。
-- [Operations](docs/OPERATIONS.md)：部署、日志、监控和运行建议。
-- [FAQ](docs/FAQ.md)：常见问题。
-- [Roadmap](docs/ROADMAP.md)：后续计划，包括更接近 ccswitch 的 CLI 体验。
-- [Contributing](CONTRIBUTING.md)：贡献指南。
-- [Security](SECURITY.md)：安全策略。
+- [Configuration](docs/CONFIGURATION.md): environment variables, Admin API, fallback, and auth.
+- [Routing Behavior](docs/ROUTING_BEHAVIOR.md): routing inputs, decisions, retries, and edge cases.
+- [Client Examples](docs/CLIENTS.md): SDK and tool integration examples.
+- [Architecture](docs/ARCHITECTURE.md): two-stage routing and internal data flow.
+- [Operations](docs/OPERATIONS.md): Docker persistence, usage metering, logs, and production notes.
+- [FAQ](docs/FAQ.md): frequently asked questions.
+- [Roadmap](docs/ROADMAP.md): upcoming milestones.
+- [Contributing](CONTRIBUTING.md): contribution guidelines.
+- [Security](SECURITY.md): security policy.
 
-## 开发
+## Development
 
 ```bash
 npm install
-npm run build
-npm test
+npm run check
+npm run demo -- --check
 ```
 
-真实上游路由评估：
+Live upstream routing evaluation (requires a real `.env` and calls your configured upstream relay):
 
 ```bash
 npm run test:live-routing
 ```
 
-`test:live-routing` 会读取本地 `.env` 并调用真实上游。
+## Security
 
-## 安全
-
-默认建议把 LLM Router 作为本机或内网服务使用：
-
-- 不要提交 `.env`。
-- 如果服务不是只监听本机可信客户端，请设置 `ROUTER_API_KEY`。
-- 不要把本服务无认证暴露到公网。
-- 安全问题请使用 GitHub private vulnerability reporting。
+- Never commit `.env` or upstream API keys.
+- Set `ROUTER_API_KEY` if the server is reachable from anything other than trusted local processes.
+- Do not expose the router directly to the public internet without TLS and authentication.
+- Report vulnerabilities via GitHub private vulnerability reporting.
 
 ## License
 

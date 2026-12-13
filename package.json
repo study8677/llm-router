@@ -29,6 +29,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/src/server.js",
     "dev": "tsx src/server.ts",
+    "demo": "tsx scripts/demo.ts",
     "check": "npm run build && npm test",
     "test": "node --test --import tsx test/*.test.ts",
     "test:live-routing": "tsx scripts/live-routing-eval.ts"
