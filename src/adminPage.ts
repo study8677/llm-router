@@ -351,6 +351,10 @@ export function adminPageHtml(): string {
     async function saveConfig() {
       const mode = document.querySelector('input[name="mode"]:checked').value;
       const routerModelId = mode === "manual" ? routerModelSelect.value : null;
+      if (mode === "manual" && (!routerModelId || !state.models.some((model) => model.id === routerModelId))) {
+        setMessage("未保存：请选择一个可用的路由模型，或切换到自动选择。", "error");
+        return;
+      }
       const response = await fetch("/admin/config", {
         method: "POST",
         headers: headers(),

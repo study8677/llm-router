@@ -210,7 +210,7 @@ Open the "本次运行的调用与费用" panel on `/admin` or query [`GET /admi
 Visit `http://127.0.0.1:8787/admin` to inspect models, check health/usage, and choose the router model for `auto`, `auto-coding`, and `auto-longtext`:
 
 - **Automatic**: uses the cheapest model with valid known pricing.
-- **Manual**: pins a chosen upstream model as the router model.
+- **Manual**: pins a chosen upstream model as the router model. If that model is no longer listed, pick an available replacement or explicitly switch to Automatic before saving.
 - **Authentication**: when `ROUTER_API_KEY` is configured, the HTML shell loads locally while `/health`, `/admin/config`, `/admin/usage`, and `/v1/*` enforce Bearer or `x-router-api-key` auth.
 
 ## Multimodal & Tool Calling
