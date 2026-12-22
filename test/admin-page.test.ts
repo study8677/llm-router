@@ -30,6 +30,7 @@ async function loadAdmin() {
   const select = getElementById("routerModel");
   const requests: Array<{ router_model_id: string | null }> = [];
   let rejectSaves = false;
+  let rejectLoads = false;
   const models = [{ id: "available-model" }];
   const config = {
     router_model_mode: "manual",
@@ -68,6 +69,7 @@ async function loadAdmin() {
           })
         };
       }
+      if (rejectLoads) throw new TypeError("fetch failed");
       return { ok: true, json: async () => config };
     }
   });
@@ -78,10 +80,32 @@ async function loadAdmin() {
     select,
     requests,
     message: getElementById("message"),
+    modelCount: getElementById("modelCount"),
+    setLoadFailure: (value: boolean) => { rejectLoads = value; },
+    refresh: () => getElementById("refreshButton").listeners.get("click")!(),
     setSaveFailure: (value: boolean) => { rejectSaves = value; },
     save: () => getElementById("saveButton").listeners.get("click")!()
   };
 }
+
+test("a failed refresh keeps the model selection until a successful retry", async () => {
+  const page = await loadAdmin();
+  assert.equal(page.modelCount.textContent, "1");
+  page.select.value = "available-model";
+  page.setLoadFailure(true);
+  await page.refresh();
+  assert.match(page.message.textContent, /读取配置失败.*重试/);
+  assert.equal(page.manual.checked, true);
+  assert.equal(page.select.value, "available-model");
+  assert.equal(page.modelCount.textContent, "1");
+
+  page.setLoadFailure(false);
+  await page.refresh();
+  // Reloading the saved, retired model restores its warning.
+  assert.match(page.message.textContent, /请重新选择/);
+  assert.doesNotMatch(page.message.textContent, /读取配置失败/);
+  assert.deepEqual(page.requests, []);
+});
 
 test("admin does not send an update when the saved manual model is unavailable", async () => {
   const page = await loadAdmin();

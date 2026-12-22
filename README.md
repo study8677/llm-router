@@ -211,6 +211,7 @@ Visit `http://127.0.0.1:8787/admin` to inspect models, check health/usage, and c
 
 - **Automatic**: uses the cheapest model with valid known pricing.
 - **Manual**: pins a chosen upstream model as the router model. If that model is no longer listed, pick an available replacement or explicitly switch to Automatic before saving.
+- If a refresh loses its connection, the model list and your selection stay visible. Click **刷新** to retry loading the saved configuration.
 - **Authentication**: when `ROUTER_API_KEY` is configured, the HTML shell loads locally while `/health`, `/admin/config`, `/admin/usage`, and `/v1/*` enforce Bearer or `x-router-api-key` auth.
 
 ## Multimodal & Tool Calling
