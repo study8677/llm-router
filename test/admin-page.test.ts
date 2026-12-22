@@ -276,22 +276,35 @@ test("health check ignores an older slow response json body after a newer respon
 });
 
 test("usage dashboard distinguishes null, zero, sub-microdollar, and rounded estimates", async () => {
-  const mkNode = () => {
-    const node = {
+  interface MockNode {
+    value: string;
+    checked: boolean;
+    hidden: boolean;
+    textContent: string;
+    innerHTML: string;
+    children: MockNode[];
+    listeners: Map<string, () => unknown>;
+    addEventListener(event: string, handler: () => unknown): void;
+    appendChild(child: MockNode): void;
+    append(child: MockNode): void;
+    replaceChildren(): void;
+  }
+  const mkNode = (): MockNode => {
+    const node: MockNode = {
       value: "",
       checked: false,
       hidden: false,
       textContent: "",
       innerHTML: "",
-      children: [] as Array<ReturnType<typeof mkNode>>,
+      children: [],
       listeners: new Map<string, () => unknown>(),
       addEventListener(event: string, handler: () => unknown) {
         this.listeners.set(event, handler);
       },
-      appendChild(child: ReturnType<typeof mkNode>) {
+      appendChild(child: MockNode) {
         this.children.push(child);
       },
-      append(child: ReturnType<typeof mkNode>) {
+      append(child: MockNode) {
         this.children.push(child);
       },
       replaceChildren() {
