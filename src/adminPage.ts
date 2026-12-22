@@ -355,11 +355,17 @@ export function adminPageHtml(): string {
         setMessage("未保存：请选择一个可用的路由模型，或切换到自动选择。", "error");
         return;
       }
-      const response = await fetch("/admin/config", {
-        method: "POST",
-        headers: headers(),
-        body: JSON.stringify({ router_model_id: routerModelId })
-      });
+      let response;
+      try {
+        response = await fetch("/admin/config", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({ router_model_id: routerModelId })
+        });
+      } catch {
+        setMessage("保存结果未确认：与服务器的连接中断，请手动重试保存。", "error");
+        return;
+      }
       if (response.status === 401) {
         apiKeyField.hidden = false;
         setMessage("保存失败：ROUTER_API_KEY 不正确。", "error");

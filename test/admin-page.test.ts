@@ -29,6 +29,7 @@ async function loadAdmin() {
   const automatic = { ...element(), value: "automatic" };
   const select = getElementById("routerModel");
   const requests: Array<{ router_model_id: string | null }> = [];
+  let rejectSaves = false;
   const models = [{ id: "available-model" }];
   const config = {
     router_model_mode: "manual",
@@ -56,6 +57,7 @@ async function loadAdmin() {
       if (options.method === "POST") {
         const body = JSON.parse(options.body!);
         requests.push(body);
+        if (rejectSaves) throw new TypeError("fetch failed");
         return {
           ok: true,
           json: async () => ({
@@ -76,6 +78,7 @@ async function loadAdmin() {
     select,
     requests,
     message: getElementById("message"),
+    setSaveFailure: (value: boolean) => { rejectSaves = value; },
     save: () => getElementById("saveButton").listeners.get("click")!()
   };
 }
@@ -106,4 +109,26 @@ test("admin can still explicitly switch to automatic mode", async () => {
   page.select.value = "";
   await page.save();
   assert.deepEqual(page.requests, [{ router_model_id: null }]);
+});
+
+
+test("admin replaces the saved message when a save loses its connection", async () => {
+  const page = await loadAdmin();
+  page.select.value = "available-model";
+  await page.save();
+  assert.match(page.message.textContent, /已保存/);
+  page.setSaveFailure(true);
+  await page.save();
+  assert.match(page.message.textContent, /未确认/);
+  assert.doesNotMatch(page.message.textContent, /已保存/);
+  assert.equal(page.manual.checked, true);
+  assert.equal(page.select.value, "available-model");
+  page.setSaveFailure(false);
+  await page.save();
+  assert.match(page.message.textContent, /已保存/);
+  assert.deepEqual(page.requests, [
+    { router_model_id: "available-model" },
+    { router_model_id: "available-model" },
+    { router_model_id: "available-model" }
+  ]);
 });

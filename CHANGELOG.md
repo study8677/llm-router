@@ -6,6 +6,7 @@ The project follows a lightweight changelog style until the first stable release
 
 ## Unreleased
 
+- Admin page replaces the previous saved confirmation with an unconfirmed-save message when a save request loses its connection, leaving the selection and manual retry intact.
 - Added per-model usage, routing overhead, failure counts and partial cost estimates in Admin and `GET /admin/usage`.
 - Kept SSE payloads intact and removed free-form routing explanations from logs.
 - Applied upstream deadlines through response bodies and first stream bytes, with cancellation on disconnect.
