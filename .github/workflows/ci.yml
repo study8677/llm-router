@@ -36,3 +36,6 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Offline demo self-check
+        run: npm run demo -- --check
