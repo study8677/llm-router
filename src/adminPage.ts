@@ -190,7 +190,7 @@ export function adminPageHtml(): string {
           <button id="refreshButton" type="button">刷新</button>
           <span id="modePill" class="pill">loading</span>
         </div>
-        <div id="message" class="message"></div>
+        <div id="message" class="message" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
 
       <aside class="panel">

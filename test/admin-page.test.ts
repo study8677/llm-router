@@ -107,7 +107,15 @@ test("a failed refresh keeps the model selection until a successful retry", asyn
   assert.deepEqual(page.requests, []);
 });
 
-test("admin does not send an update when the saved manual model is unavailable", async () => {
+test("configuration feedback has a persistent, polite, atomic status region", () => {
+  const message = adminPageHtml().match(/<[^<>]*\sid="message"[^<>]*>/)?.[0];
+  assert.ok(message);
+  assert.match(message, /\srole="status"/);
+  assert.match(message, /\saria-live="polite"/);
+  assert.match(message, /\saria-atomic="true"/);
+});
+
+test("admin replaces the validation message after a valid manual selection is saved", async () => {
   const page = await loadAdmin();
   assert.equal(page.manual.checked, true);
   assert.match(page.message.textContent, /请重新选择/);
@@ -117,12 +125,12 @@ test("admin does not send an update when the saved manual model is unavailable",
   assert.deepEqual(page.requests, []);
   assert.equal(page.manual.checked, true);
   assert.match(page.message.textContent, /请选择/);
-});
-
-test("admin can save a replacement for an unavailable manual model", async () => {
-  const page = await loadAdmin();
   page.select.value = "available-model";
   await page.save();
+  assert.match(page.message.textContent, /已保存/);
+  assert.doesNotMatch(page.message.textContent, /请选择/);
+  assert.equal(page.manual.checked, true);
+  assert.equal(page.select.value, "available-model");
   assert.deepEqual(page.requests, [{ router_model_id: "available-model" }]);
 });
 
