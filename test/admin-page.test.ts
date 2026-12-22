@@ -274,3 +274,112 @@ test("health check ignores an older slow response json body after a newer respon
   await p1;
   assert.match(page.healthStatus.textContent, /运行中.*2/);
 });
+
+test("usage dashboard distinguishes null, zero, sub-microdollar, and rounded estimates", async () => {
+  const mkNode = () => {
+    const node = {
+      value: "",
+      checked: false,
+      hidden: false,
+      textContent: "",
+      innerHTML: "",
+      children: [] as Array<ReturnType<typeof mkNode>>,
+      listeners: new Map<string, () => unknown>(),
+      addEventListener(event: string, handler: () => unknown) {
+        this.listeners.set(event, handler);
+      },
+      appendChild(child: ReturnType<typeof mkNode>) {
+        this.children.push(child);
+      },
+      append(child: ReturnType<typeof mkNode>) {
+        this.children.push(child);
+      },
+      replaceChildren() {
+        this.children = [];
+      }
+    };
+    return node;
+  };
+
+  const cases: Array<{ estimate: number | null; expected: string }> = [
+    { estimate: null, expected: "—" },
+    { estimate: 0, expected: "$0.000000" },
+    { estimate: 0.0000004, expected: "< $0.000001" },
+    { estimate: 0.000001, expected: "$0.000001" },
+    { estimate: 0.0000018, expected: "$0.000002" }
+  ];
+
+  const script = adminPageHtml().match(/<script>([\s\S]+)<\/script>/)?.[1];
+  assert.ok(script);
+
+  for (const { estimate, expected } of cases) {
+    const elements = new Map<string, ReturnType<typeof mkNode>>();
+    const getElementById = (id: string) => {
+      if (!elements.has(id)) elements.set(id, mkNode());
+      return elements.get(id)!;
+    };
+    const manual = { ...mkNode(), value: "manual" };
+    const automatic = { ...mkNode(), value: "automatic" };
+    runInNewContext(script, {
+      document: {
+        getElementById,
+        createElement: mkNode,
+        querySelector: (selector: string) => {
+          if (selector === 'input[name="mode"]:checked') return manual.checked ? manual : automatic;
+          if (selector === 'input[value="manual"]') return manual;
+          if (selector === 'input[value="automatic"]') return automatic;
+          throw new Error("Unexpected selector: " + selector);
+        }
+      },
+      localStorage: { getItem: () => null },
+      fetch: async (url: string) => {
+        if (url === "/admin/config") {
+          return {
+            ok: true,
+            json: async () => ({
+              router_model_mode: "automatic",
+              router_model_id: null,
+              configured_router_model_available: true,
+              models: [{ id: "m1" }]
+            })
+          };
+        }
+        assert.equal(url, "/admin/usage");
+        return {
+          ok: true,
+          json: async () => ({
+            since: "2026-12-22T00:00:00.000Z",
+            totals: {
+              calls: 1,
+              failed_calls: 0,
+              priced_calls: estimate === null ? 0 : 1,
+              unpriced_calls: estimate === null ? 1 : 0,
+              missing_usage_calls: 0,
+              known_estimate_usd: estimate
+            },
+            by_model: [
+              {
+                stage: "answer",
+                model: "m1",
+                calls: 1,
+                failed_calls: 0,
+                priced_calls: estimate === null ? 0 : 1,
+                unpriced_calls: estimate === null ? 1 : 0,
+                prompt_tokens: 100,
+                completion_tokens: 50,
+                price_source: estimate === null ? "unknown" : "catalog",
+                known_estimate_usd: estimate
+              }
+            ]
+          })
+        };
+      }
+    });
+    await setImmediate();
+    assert.equal(getElementById("estimate").textContent, expected, `total for ${String(estimate)}`);
+    const rows = getElementById("usageRows").children;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].children.at(-1)?.textContent, expected, `row for ${String(estimate)}`);
+    assert.equal(getElementById("usageContent").hidden, false);
+  }
+});
