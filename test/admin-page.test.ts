@@ -396,3 +396,193 @@ test("usage dashboard distinguishes null, zero, sub-microdollar, and rounded est
     assert.equal(getElementById("usageContent").hidden, false);
   }
 });
+
+
+interface UsageNode {
+  value: string;
+  checked: boolean;
+  hidden: boolean;
+  textContent: string;
+  innerHTML: string;
+  children: UsageNode[];
+  listeners: Map<string, () => unknown>;
+  addEventListener(event: string, handler: () => unknown): void;
+  appendChild(child: UsageNode): void;
+  append(child: UsageNode): void;
+  replaceChildren(): void;
+}
+
+type UsageFetchResult = { ok: boolean; json: () => Promise<unknown> };
+
+function usageNode(): UsageNode {
+  return {
+    value: "",
+    checked: false,
+    hidden: false,
+    textContent: "",
+    innerHTML: "",
+    children: [],
+    listeners: new Map<string, () => unknown>(),
+    addEventListener(event: string, handler: () => unknown) {
+      this.listeners.set(event, handler);
+    },
+    appendChild(child: UsageNode) {
+      this.children.push(child);
+    },
+    append(child: UsageNode) {
+      this.children.push(child);
+    },
+    replaceChildren() {
+      this.children = [];
+    }
+  };
+}
+
+function usageSnapshot(calls: number, model: string, missing = 0, unpriced = 0) {
+  return {
+    since: "2026-12-22T00:00:00.000Z",
+    totals: {
+      calls,
+      failed_calls: calls > 0 ? 1 : 0,
+      priced_calls: calls - unpriced,
+      unpriced_calls: unpriced,
+      missing_usage_calls: missing,
+      known_estimate_usd: calls > 0 ? calls * 0.25 : null
+    },
+    by_model: calls > 0 ? [{
+      stage: "answer",
+      model,
+      calls,
+      failed_calls: 1,
+      priced_calls: calls - unpriced,
+      unpriced_calls: unpriced,
+      prompt_tokens: 100 * calls,
+      completion_tokens: 50 * calls,
+      price_source: unpriced > 0 ? "unknown" : "catalog",
+      known_estimate_usd: calls * 0.25
+    }] : []
+  };
+}
+
+async function loadAdminWithUsage(usageHandler: () => Promise<UsageFetchResult>) {
+  const elements = new Map<string, UsageNode>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, usageNode());
+    return elements.get(id)!;
+  };
+  const manual = { ...usageNode(), value: "manual" };
+  const automatic = { ...usageNode(), value: "automatic" };
+  const script = adminPageHtml().match(/<script>([\s\S]+)<\/script>/)?.[1];
+  assert.ok(script);
+  runInNewContext(script, {
+    document: {
+      getElementById,
+      createElement: usageNode,
+      querySelector: (selector: string) => {
+        if (selector === 'input[name="mode"]:checked') return manual.checked ? manual : automatic;
+        if (selector === 'input[value="manual"]') return manual;
+        if (selector === 'input[value="automatic"]') return automatic;
+        throw new Error("Unexpected selector: " + selector);
+      }
+    },
+    localStorage: { getItem: () => null },
+    fetch: async (url: string) => {
+      if (url === "/health") return { ok: true, status: 200, json: async () => ({ status: "ok", models: 1 }) };
+      if (url === "/admin/usage") return usageHandler();
+      assert.equal(url, "/admin/config");
+      return {
+        ok: true,
+        json: async () => ({
+          router_model_mode: "automatic",
+          router_model_id: null,
+          configured_router_model_available: true,
+          models: [{ id: "m1" }]
+        })
+      };
+    }
+  });
+  await setImmediate();
+  return {
+    usageContent: getElementById("usageContent"),
+    usageStatus: getElementById("usageStatus"),
+    callCount: getElementById("callCount"),
+    failedCount: getElementById("failedCount"),
+    pricedCount: getElementById("pricedCount"),
+    estimate: getElementById("estimate"),
+    usageRows: getElementById("usageRows"),
+    refreshUsage: (): Promise<void> => getElementById("refreshUsage").listeners.get("click")!() as Promise<void>
+  };
+}
+
+function assertLatestUsage(
+  page: Awaited<ReturnType<typeof loadAdminWithUsage>>,
+  calls: number,
+  model: string,
+  status: string
+) {
+  assert.equal(String(page.callCount.textContent), String(calls));
+  assert.equal(String(page.failedCount.textContent), "1");
+  assert.equal(page.pricedCount.textContent, `${calls - 2} / ${calls}`);
+  assert.equal(page.estimate.textContent, `$${(calls * 0.25).toFixed(6)}`);
+  assert.equal(page.usageRows.children.length, 1);
+  assert.equal(page.usageRows.children[0].children[1].textContent, model);
+  assert.equal(page.usageContent.hidden, false);
+  assert.equal(page.usageStatus.textContent, status);
+}
+
+test("usage dashboard ignores an older successful response after a newer refresh", async () => {
+  const first = deferred<UsageFetchResult>();
+  const second = deferred<UsageFetchResult>();
+  const queue = [first.promise, second.promise];
+  const page = await loadAdminWithUsage(() => queue.shift()!);
+
+  const refresh = page.refreshUsage();
+  second.resolve({ ok: true, json: async () => usageSnapshot(9, "new-model", 1, 2) });
+  await refresh;
+  const latestStatus = page.usageStatus.textContent;
+  assertLatestUsage(page, 9, "new-model", latestStatus);
+
+  first.resolve({ ok: true, json: async () => usageSnapshot(1, "old-model", 7, 8) });
+  await setImmediate();
+  assertLatestUsage(page, 9, "new-model", latestStatus);
+});
+
+test("usage dashboard ignores an older failed response after a newer refresh", async () => {
+  const first = deferred<UsageFetchResult>();
+  const second = deferred<UsageFetchResult>();
+  const queue = [first.promise, second.promise];
+  const page = await loadAdminWithUsage(() => queue.shift()!);
+
+  const refresh = page.refreshUsage();
+  second.resolve({ ok: true, json: async () => usageSnapshot(9, "new-model", 1, 2) });
+  await refresh;
+  const latestStatus = page.usageStatus.textContent;
+  assertLatestUsage(page, 9, "new-model", latestStatus);
+
+  first.reject(new Error("network failed"));
+  await setImmediate();
+  assertLatestUsage(page, 9, "new-model", latestStatus);
+});
+
+test("usage dashboard keeps a newer empty snapshot when an older populated response resolves later", async () => {
+  const first = deferred<UsageFetchResult>();
+  const second = deferred<UsageFetchResult>();
+  const queue = [first.promise, second.promise];
+  const page = await loadAdminWithUsage(() => queue.shift()!);
+
+  const refresh = page.refreshUsage();
+  second.resolve({ ok: true, json: async () => usageSnapshot(0, "none") });
+  await refresh;
+  const emptyStatus = page.usageStatus.textContent;
+  assert.ok(emptyStatus.length > 0);
+  assert.equal(page.usageContent.hidden, true);
+  assert.equal(page.callCount.textContent, "");
+  assert.equal(page.usageRows.children.length, 0);
+
+  first.resolve({ ok: true, json: async () => usageSnapshot(1, "old-model", 7, 8) });
+  await setImmediate();
+  assert.equal(page.usageStatus.textContent, emptyStatus);
+  assert.equal(page.usageContent.hidden, true);
+  assert.equal(page.callCount.textContent, "");
+  assert.equal(page.usageRows.children.length, 0);
+});
