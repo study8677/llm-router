@@ -49,6 +49,43 @@ test("unknown usage and missing prices never become free requests", async () => 
   assert.equal(totals.priced_calls, 0);
 });
 
+test("measured zero token usage stays distinct from missing usage", async () => {
+  const meter = new UsageMeter(new ModelRegistry(models));
+
+  await meter.json("answer", "a", async () => ({ usage: null }));
+  let snap = meter.snapshot();
+  let row = snap.by_model.find((r) => r.stage === "answer" && r.model === "a")!;
+  assert.equal(snap.totals.known_estimate_usd, null);
+  assert.equal(row.known_estimate_usd, null);
+  assert.equal(snap.totals.missing_usage_calls, 1);
+  assert.equal(snap.totals.priced_calls, 0);
+
+  await meter.json("answer", "a", async () => ({ usage: { prompt_tokens: 0, completion_tokens: 0 } }));
+  snap = meter.snapshot();
+  row = snap.by_model.find((r) => r.stage === "answer" && r.model === "a")!;
+  assert.equal(snap.totals.known_estimate_usd, 0);
+  assert.equal(row.known_estimate_usd, 0);
+  assert.equal(snap.totals.missing_usage_calls, 1);
+  assert.equal(snap.totals.priced_calls, 1);
+  assert.equal(row.missing_usage_calls, 1);
+  assert.equal(row.priced_calls, 1);
+  assert.equal(snap.totals.prompt_tokens, 0);
+  assert.equal(snap.totals.completion_tokens, 0);
+
+  await meter.json("answer", "a", async () => ({ usage: undefined }));
+  snap = meter.snapshot();
+  row = snap.by_model.find((r) => r.stage === "answer" && r.model === "a")!;
+  assert.equal(snap.totals.calls, 3);
+  assert.equal(snap.totals.known_estimate_usd, 0);
+  assert.equal(row.known_estimate_usd, 0);
+  assert.equal(snap.totals.missing_usage_calls, 2);
+  assert.equal(snap.totals.priced_calls, 1);
+  assert.equal(row.missing_usage_calls, 2);
+  assert.equal(row.priced_calls, 1);
+  assert.equal(snap.totals.prompt_tokens, 0);
+  assert.equal(snap.totals.completion_tokens, 0);
+});
+
 test("SSE observer tolerates split events, repeated usage and oversized lines", () => {
   const observer = new StreamUsage();
   const line = 'data: {"usage":{"prompt_tokens":5,"completion_tokens":3}}';
