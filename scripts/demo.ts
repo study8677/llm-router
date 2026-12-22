@@ -322,14 +322,39 @@ async function runCheck(routerUrl: string): Promise<void> {
       failed_calls: number;
       priced_calls: number;
       unpriced_calls: number;
+      prompt_tokens: number;
+      completion_tokens: number;
       known_estimate_usd: number | null;
     };
+    by_model: Array<{
+      stage: string;
+      model: string;
+      priced_calls: number;
+      unpriced_calls: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      known_estimate_usd: number | null;
+    }>;
   };
   assert.equal(usageJson.totals.calls, 7);
   assert.equal(usageJson.totals.failed_calls, 0);
   assert.equal(usageJson.totals.priced_calls, 6);
   assert.equal(usageJson.totals.unpriced_calls, 1);
-  assert.ok((usageJson.totals.known_estimate_usd ?? 0) > 0);
+  assert.equal(usageJson.totals.prompt_tokens, 796);
+  assert.equal(usageJson.totals.completion_tokens, 192);
+  assert.ok(usageJson.totals.known_estimate_usd !== null);
+  assert.ok(
+    Math.abs(usageJson.totals.known_estimate_usd - 0.0001582) < 1e-9,
+    `unexpected estimated cost ${usageJson.totals.known_estimate_usd}`
+  );
+
+  const unpriced = usageJson.by_model.filter((row) => row.model === "mock-unpriced-preview");
+  assert.equal(unpriced.length, 1);
+  assert.equal(unpriced[0].prompt_tokens, 64);
+  assert.equal(unpriced[0].completion_tokens, 24);
+  assert.equal(unpriced[0].priced_calls, 0);
+  assert.equal(unpriced[0].unpriced_calls, 1);
+  assert.equal(unpriced[0].known_estimate_usd, null);
 
   console.log("[DEMO CHECK PASSED]", JSON.stringify({
     mode: "offline-mock",
