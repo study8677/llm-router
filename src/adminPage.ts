@@ -248,12 +248,15 @@ export function adminPageHtml(): string {
     const modePill = document.getElementById("modePill");
 
     apiKeyInput.value = localStorage.getItem("llm-router-admin-key") || "";
+    let healthRequest = 0;
     document.getElementById("checkHealth").addEventListener("click", async () => {
+      const version = ++healthRequest;
       const status = document.getElementById("healthStatus");
       status.hidden = false;
       status.textContent = "检查中…";
       try {
         const response = await fetch("/health", { headers: headers(), cache: "no-store" });
+        if (version !== healthRequest) return;
         if (response.status === 401) {
           apiKeyField.hidden = false;
           status.textContent = "请先填写有效的 ROUTER_API_KEY。";
@@ -261,10 +264,13 @@ export function adminPageHtml(): string {
         }
         if (!response.ok) throw new Error();
         const info = await response.json();
+        if (version !== healthRequest) return;
         if (info.status !== "ok") throw new Error();
         status.textContent = "路由服务运行中，启动时已加载 " + info.models + " 个模型。";
       } catch {
-        status.textContent = "健康检查失败，请检查本地服务。";
+        if (version === healthRequest) {
+          status.textContent = "健康检查失败，请检查本地服务。";
+        }
       }
     });
 

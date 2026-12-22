@@ -132,3 +132,121 @@ test("admin replaces the saved message when a save loses its connection", async 
     { router_model_id: "available-model" }
   ]);
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function loadAdminWithHealth(
+  healthHandler: () => Promise<{ ok: boolean; status: number; json?: () => Promise<unknown> }>
+) {
+  const elements = new Map<string, ReturnType<typeof element>>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, { ...element(), hidden: false } as ReturnType<typeof element>);
+    return elements.get(id)!;
+  };
+  const manual = { ...element(), value: "manual" };
+  const automatic = { ...element(), value: "automatic" };
+  const config = {
+    router_model_mode: "automatic",
+    router_model_id: null,
+    configured_router_model_available: true,
+    models: [{ id: "available-model" }]
+  };
+  const script = adminPageHtml().match(/<script>([\s\S]+)<\/script>/)?.[1];
+  assert.ok(script);
+  runInNewContext(script, {
+    document: {
+      getElementById,
+      createElement: element,
+      querySelector: (selector: string) => {
+        if (selector === 'input[name="mode"]:checked') return manual.checked ? manual : automatic;
+        if (selector === 'input[value="manual"]') return manual;
+        if (selector === 'input[value="automatic"]') return automatic;
+        throw new Error("Unexpected selector: " + selector);
+      }
+    },
+    localStorage: { getItem: () => null },
+    fetch: async (url: string) => {
+      if (url === "/health") return healthHandler();
+      if (url === "/admin/usage") return { ok: false };
+      assert.equal(url, "/admin/config");
+      return { ok: true, json: async () => config };
+    }
+  });
+  await setImmediate();
+  return {
+    healthStatus: getElementById("healthStatus"),
+    checkHealth: () => getElementById("checkHealth").listeners.get("click")!()
+  };
+}
+
+test("health check displays result for a single request", async () => {
+  const page = await loadAdminWithHealth(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: "ok", models: 3 })
+  }));
+  await page.checkHealth();
+  assert.match(page.healthStatus.textContent, /运行中.*3/);
+});
+
+test("health check ignores an older 503 after a newer healthy response", async () => {
+  const first = deferred<{ ok: boolean; status: number }>();
+  const second = deferred<{ ok: boolean; status: number; json: () => Promise<unknown> }>();
+  const queue = [first.promise, second.promise];
+  const page = await loadAdminWithHealth(() => queue.shift()!);
+
+  const p1 = page.checkHealth();
+  const p2 = page.checkHealth();
+  second.resolve({ ok: true, status: 200, json: async () => ({ status: "ok", models: 5 }) });
+  await p2;
+  assert.match(page.healthStatus.textContent, /运行中.*5/);
+
+  first.resolve({ ok: false, status: 503 });
+  await p1;
+  assert.match(page.healthStatus.textContent, /运行中.*5/);
+});
+
+test("health check ignores an older healthy response after a newer 503", async () => {
+  const first = deferred<{ ok: boolean; status: number; json: () => Promise<unknown> }>();
+  const second = deferred<{ ok: boolean; status: number }>();
+  const queue = [first.promise, second.promise];
+  const page = await loadAdminWithHealth(() => queue.shift()!);
+
+  const p1 = page.checkHealth();
+  const p2 = page.checkHealth();
+  second.resolve({ ok: false, status: 503 });
+  await p2;
+  assert.match(page.healthStatus.textContent, /健康检查失败/);
+
+  first.resolve({ ok: true, status: 200, json: async () => ({ status: "ok", models: 7 }) });
+  await p1;
+  assert.match(page.healthStatus.textContent, /健康检查失败/);
+});
+
+test("health check ignores an older slow response json body after a newer response", async () => {
+  const firstJson = deferred<{ status: string; models: number }>();
+  const secondJson = deferred<{ status: string; models: number }>();
+  const queue = [
+    Promise.resolve({ ok: true, status: 200, json: () => firstJson.promise }),
+    Promise.resolve({ ok: true, status: 200, json: () => secondJson.promise })
+  ];
+  const page = await loadAdminWithHealth(() => queue.shift()!);
+
+  const p1 = page.checkHealth();
+  const p2 = page.checkHealth();
+  secondJson.resolve({ status: "ok", models: 2 });
+  await p2;
+  assert.match(page.healthStatus.textContent, /运行中.*2/);
+
+  firstJson.resolve({ status: "ok", models: 99 });
+  await p1;
+  assert.match(page.healthStatus.textContent, /运行中.*2/);
+});
