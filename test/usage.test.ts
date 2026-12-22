@@ -86,6 +86,46 @@ test("measured zero token usage stays distinct from missing usage", async () => 
   assert.equal(snap.totals.completion_tokens, 0);
 });
 
+function pushChunked(observer: StreamUsage, text: string) {
+  const bytes = new TextEncoder().encode(text);
+  for (let offset = 0; offset < bytes.length; offset += 31) {
+    observer.push(bytes.subarray(offset, offset + 31));
+  }
+}
+
+function usageLine(length: number, prompt: number, completion: number) {
+  const event = 'data: {"usage":{"prompt_tokens":' + prompt + ',"completion_tokens":' + completion + '}}';
+  return event + " ".repeat(length - event.length);
+}
+
+test("SSE observer accepts valid usage JSON at the 65,536-character line limit", () => {
+  const observer = new StreamUsage();
+  const line = usageLine(65536, 5, 3);
+  assert.equal(line.length, 65536);
+  pushChunked(observer, line + "\n");
+  assert.equal(observer.done, false);
+  assert.deepEqual(observer.tokens, { prompt_tokens: 5, completion_tokens: 3 });
+
+  pushChunked(observer, 'data: {"usage":{"prompt_tokens":1,"completion_tokens":2}}\n');
+  assert.deepEqual(observer.tokens, { prompt_tokens: 1, completion_tokens: 2 });
+  pushChunked(observer, "data: [DONE]\n");
+  assert.equal(observer.done, true);
+});
+
+test("SSE observer skips a 65,537-character line and recovers on the next event", () => {
+  const observer = new StreamUsage();
+  const line = usageLine(65537, 9, 9);
+  assert.equal(line.length, 65537);
+  pushChunked(observer, line + "\n");
+  assert.equal(observer.done, false);
+  assert.equal(observer.tokens, undefined);
+
+  pushChunked(observer, 'data: {"usage":{"prompt_tokens":1,"completion_tokens":2}}\n');
+  assert.deepEqual(observer.tokens, { prompt_tokens: 1, completion_tokens: 2 });
+  pushChunked(observer, "data: [DONE]\n");
+  assert.equal(observer.done, true);
+});
+
 test("SSE observer tolerates split events, repeated usage and oversized lines", () => {
   const observer = new StreamUsage();
   const line = 'data: {"usage":{"prompt_tokens":5,"completion_tokens":3}}';
