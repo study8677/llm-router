@@ -290,18 +290,23 @@ export function adminPageHtml(): string {
     async function loadConfig() {
       setMessage("", "");
       loadUsage();
-      const response = await fetch("/admin/config", { headers: headers() });
-      if (response.status === 401) {
-        apiKeyField.hidden = false;
-        setMessage("需要填写 ROUTER_API_KEY 才能读取配置。", "error");
-        return;
-      }
-      if (!response.ok) {
-        setMessage("读取配置失败：" + response.status, "error");
+      try {
+        const response = await fetch("/admin/config", { headers: headers() });
+        if (response.status === 401) {
+          apiKeyField.hidden = false;
+          setMessage("需要填写 ROUTER_API_KEY 才能读取配置。", "error");
+          return;
+        }
+        if (!response.ok) {
+          setMessage("读取配置失败：" + response.status, "error");
+          return;
+        }
+        state.config = await response.json();
+      } catch {
+        setMessage("读取配置失败，请检查连接后点击刷新重试。", "error");
         return;
       }
       apiKeyField.hidden = true;
-      state.config = await response.json();
       state.models = state.config.models || [];
       render();
     }
@@ -433,7 +438,7 @@ export function adminPageHtml(): string {
       message.className = "message " + type;
     }
 
-    loadConfig().catch((error) => setMessage(String(error), "error"));
+    loadConfig();
   </script>
 </body>
 </html>`;
