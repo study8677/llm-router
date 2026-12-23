@@ -60,6 +60,15 @@ export function parsePositiveInteger(name: string, raw: string | undefined, defa
   return parsed;
 }
 
+export function parseUpstreamTimeoutMs(raw: string | undefined): number {
+  const timeout = parsePositiveInteger("UPSTREAM_TIMEOUT_MS", raw, 30_000);
+  const maxDelay = 2_147_483_647;
+  if (timeout > maxDelay) {
+    throw new Error(`UPSTREAM_TIMEOUT_MS must be at most ${maxDelay} ms for Node.js timers`);
+  }
+  return timeout;
+}
+
 function intEnv(name: string, defaultValue: number): number {
   return parsePositiveInteger(name, process.env[name], defaultValue);
 }
@@ -77,7 +86,7 @@ export function loadConfig(): AppConfig {
     upstreamApiKey: requiredEnv("UPSTREAM_API_KEY"),
     routerApiKey: process.env.ROUTER_API_KEY?.trim() || undefined,
     runtimeConfigPath: process.env.LLM_ROUTER_CONFIG_PATH?.trim() || ".llm-router.local.json",
-    upstreamTimeoutMs: intEnv("UPSTREAM_TIMEOUT_MS", 30_000),
+    upstreamTimeoutMs: parseUpstreamTimeoutMs(process.env.UPSTREAM_TIMEOUT_MS),
     autoMaxAttempts: intEnv("AUTO_MAX_ATTEMPTS", 2)
   };
 }

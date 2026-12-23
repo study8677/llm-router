@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePositiveInteger } from "../src/config.js";
+import { parsePositiveInteger, parseUpstreamTimeoutMs } from "../src/config.js";
+
+test("upstream timeout respects the Node.js timer range", () => {
+  assert.equal(parseUpstreamTimeoutMs(undefined), 30_000);
+  assert.equal(parseUpstreamTimeoutMs("  "), 30_000);
+  assert.equal(parseUpstreamTimeoutMs(" 1500 "), 1500);
+  assert.equal(parseUpstreamTimeoutMs("2147483647"), 2_147_483_647);
+  assert.throws(() => parseUpstreamTimeoutMs("2147483648"), /UPSTREAM_TIMEOUT_MS.*2147483647/);
+  assert.equal(parsePositiveInteger("AUTO_MAX_ATTEMPTS", "2147483648", 2), 2_147_483_648);
+});
 
 test("positive integer parser accepts trimmed decimal integers", () => {
   assert.equal(parsePositiveInteger("PORT", "8787", 3000), 8787);
