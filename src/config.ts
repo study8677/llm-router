@@ -43,17 +43,25 @@ function requiredEnv(name: string): string {
   return value.trim();
 }
 
-function intEnv(name: string, defaultValue: number): number {
-  const raw = process.env[name];
-  if (!raw || raw.trim() === "") {
+export function parsePositiveInteger(name: string, raw: string | undefined, defaultValue: number): number {
+  if (raw === undefined || raw.trim() === "") {
     return defaultValue;
   }
 
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
+  const value = raw.trim();
+  if (!/^\\d+$/.test(value)) {
     throw new Error(`${name} must be a positive integer`);
   }
-  return value;
+
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return parsed;
+}
+
+function intEnv(name: string, defaultValue: number): number {
+  return parsePositiveInteger(name, process.env[name], defaultValue);
 }
 
 function normalizeBaseUrl(raw: string): string {
