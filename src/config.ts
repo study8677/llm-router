@@ -49,7 +49,7 @@ export function parsePositiveInteger(name: string, raw: string | undefined, defa
   }
 
   const value = raw.trim();
-  if (!/^\\d+$/.test(value)) {
+  if (!/^\d+$/.test(value)) {
     throw new Error(`${name} must be a positive integer`);
   }
 
