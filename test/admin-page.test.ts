@@ -825,3 +825,33 @@ test("stale config refresh failure after save preserves saved model and status m
   assert.equal(page.select.value, "model-b");
   assert.equal(page.message.textContent, savedMessage);
 });
+
+for (const outcome of ["success", "invalid JSON", "HTTP error", "network error"] as const) {
+  test("a late save " + outcome + " cannot overwrite a newer confirmed save", async () => {
+    const older = deferred<ConfigFetchResult>();
+    const body = deferred<ReturnType<typeof configSnapshot>>();
+    const page = await loadAdminForConfigRace(
+      async () => ({ ok: true, json: async () => configSnapshot("model-a") }),
+      async ({ router_model_id }) => router_model_id === "model-a"
+        ? older.promise
+        : { ok: true, json: async () => configSnapshot("model-b") }
+    );
+
+    const first = page.save();
+    if (outcome !== "network error") {
+      older.resolve({ ok: outcome !== "HTTP error", json: () => body.promise });
+      await setImmediate();
+    }
+    page.select.value = "model-b";
+    await page.save();
+    const saved = page.message.textContent;
+    assert.match(saved, /已保存/);
+
+    if (outcome === "network error") older.reject(new TypeError("fetch failed"));
+    else if (outcome === "invalid JSON") body.reject(new SyntaxError("invalid JSON"));
+    else body.resolve(configSnapshot("model-a"));
+    await first;
+    assert.equal(page.select.value, "model-b");
+    assert.equal(page.message.textContent, saved);
+  });
+}
