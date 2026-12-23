@@ -686,3 +686,142 @@ test("usage dashboard keeps a newer empty snapshot when an older populated respo
   assert.equal(page.callCount.textContent, "");
   assert.equal(page.usageRows.children.length, 0);
 });
+
+interface ConfigFetchResult {
+  ok: boolean;
+  status?: number;
+  json: () => Promise<{
+    router_model_mode: "manual" | "automatic";
+    router_model_id: string | null;
+    configured_router_model_available: boolean;
+    models: Array<{ id: string }>;
+  }>;
+}
+
+function configSnapshot(modelId: string) {
+  return {
+    router_model_mode: "manual" as const,
+    router_model_id: modelId,
+    configured_router_model_available: true,
+    models: [{ id: "model-a" }, { id: "model-b" }, { id: "model-c" }]
+  };
+}
+
+async function loadAdminForConfigRace(
+  getConfig: () => Promise<ConfigFetchResult>,
+  postConfig: (body: { router_model_id: string | null }) => Promise<ConfigFetchResult>
+) {
+  const elements = new Map<string, ReturnType<typeof element>>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id)!;
+  };
+  const manual = { ...element(), value: "manual" };
+  const automatic = { ...element(), value: "automatic" };
+  const script = adminPageHtml().match(/<script>([\s\S]+)<\/script>/)?.[1];
+  assert.ok(script);
+  runInNewContext(script, {
+    document: {
+      getElementById,
+      createElement: element,
+      querySelector: (selector: string) => {
+        if (selector === 'input[name="mode"]:checked') return manual.checked ? manual : automatic;
+        if (selector === 'input[value="manual"]') return manual;
+        if (selector === 'input[value="automatic"]') return automatic;
+        throw new Error("Unexpected selector: " + selector);
+      }
+    },
+    localStorage: { getItem: () => null },
+    fetch: async (url: string, options: { method?: string; body?: string } = {}) => {
+      if (url === "/admin/usage") return { ok: false };
+      if (url === "/health") return { ok: true, status: 200, json: async () => ({ status: "ok", models: 3 }) };
+      assert.equal(url, "/admin/config");
+      if (options.method === "POST") return postConfig(JSON.parse(options.body!));
+      return getConfig();
+    }
+  });
+  await setImmediate();
+  return {
+    manual,
+    select: getElementById("routerModel"),
+    message: getElementById("message"),
+    refresh: () => getElementById("refreshButton").listeners.get("click")!(),
+    save: () => getElementById("saveButton").listeners.get("click")!()
+  };
+}
+
+test("stale config refresh response after save does not revert saved model, and a fresh refresh wins", async () => {
+  const stale = deferred<ConfigFetchResult>();
+  const fresh = deferred<ConfigFetchResult>();
+  const getQueue = [Promise.resolve<ConfigFetchResult>({ ok: true, json: async () => configSnapshot("model-a") }), stale.promise, fresh.promise];
+  const page = await loadAdminForConfigRace(
+    () => getQueue.shift()!,
+    async (body) => ({ ok: true, json: async () => configSnapshot(body.router_model_id!) })
+  );
+
+  const inFlightRefresh = page.refresh();
+  page.manual.checked = true;
+  page.select.value = "model-b";
+  await page.save();
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.manual.checked, true);
+
+  stale.resolve({ ok: true, json: async () => configSnapshot("model-a") });
+  await inFlightRefresh;
+  await setImmediate();
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.manual.checked, true);
+
+  const nextRefresh = page.refresh();
+  fresh.resolve({ ok: true, json: async () => configSnapshot("model-c") });
+  await nextRefresh;
+  assert.equal(page.select.value, "model-c");
+  assert.equal(page.manual.checked, true);
+});
+
+test("stale config refresh finishing JSON parsing after save does not revert saved model", async () => {
+  const staleJson = deferred<ReturnType<typeof configSnapshot>>();
+  const getQueue = [
+    Promise.resolve<ConfigFetchResult>({ ok: true, json: async () => configSnapshot("model-a") }),
+    Promise.resolve<ConfigFetchResult>({ ok: true, json: () => staleJson.promise })
+  ];
+  const page = await loadAdminForConfigRace(
+    () => getQueue.shift()!,
+    async (body) => ({ ok: true, json: async () => configSnapshot(body.router_model_id!) })
+  );
+
+  const inFlightRefresh = page.refresh();
+  await setImmediate();
+  page.manual.checked = true;
+  page.select.value = "model-b";
+  await page.save();
+  assert.equal(page.select.value, "model-b");
+
+  staleJson.resolve(configSnapshot("model-a"));
+  await inFlightRefresh;
+  await setImmediate();
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.manual.checked, true);
+});
+
+test("stale config refresh failure after save preserves saved model and status message", async () => {
+  const stale = deferred<ConfigFetchResult>();
+  const getQueue = [Promise.resolve<ConfigFetchResult>({ ok: true, json: async () => configSnapshot("model-a") }), stale.promise];
+  const page = await loadAdminForConfigRace(
+    () => getQueue.shift()!,
+    async (body) => ({ ok: true, json: async () => configSnapshot(body.router_model_id!) })
+  );
+
+  const inFlightRefresh = page.refresh();
+  page.manual.checked = true;
+  page.select.value = "model-b";
+  await page.save();
+  const savedMessage = page.message.textContent;
+  assert.equal(page.select.value, "model-b");
+
+  stale.reject(new TypeError("fetch failed"));
+  await inFlightRefresh;
+  await setImmediate();
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.message.textContent, savedMessage);
+});
