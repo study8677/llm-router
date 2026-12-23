@@ -126,6 +126,72 @@ test("SSE observer skips a 65,537-character line and recovers on the next event"
   assert.equal(observer.done, true);
 });
 
+for (const [name, ending] of [["LF", "\n"], ["CRLF", "\r\n"], ["CR", "\r"]]) {
+  test(`SSE observer handles ${name} across chunk boundaries`, () => {
+    const observer = new StreamUsage();
+    const encoder = new TextEncoder();
+    const input = usageLine(100, 5, 3) + ending + ending + "data: [DONE]" + ending;
+    for (const byte of encoder.encode(input)) observer.push(Uint8Array.of(byte));
+    assert.deepEqual(observer.tokens, { prompt_tokens: 5, completion_tokens: 3 });
+    assert.equal(observer.done, true);
+    assert.equal(observer.failed, false);
+  });
+
+  test(`SSE observer counts only payload characters with ${name} and recovers after oversize`, () => {
+    const observer = new StreamUsage();
+    const encoder = new TextEncoder();
+    pushChunked(observer, usageLine(65536, 5, 3));
+    for (const byte of encoder.encode(ending)) observer.push(Uint8Array.of(byte));
+    assert.deepEqual(observer.tokens, { prompt_tokens: 5, completion_tokens: 3 });
+    pushChunked(observer, usageLine(65537, 9, 9) + ending);
+    assert.deepEqual(observer.tokens, { prompt_tokens: 5, completion_tokens: 3 });
+    pushChunked(observer, usageLine(100, 1, 2) + ending);
+    assert.deepEqual(observer.tokens, { prompt_tokens: 1, completion_tokens: 2 });
+    pushChunked(observer, "data: [DONE]" + ending);
+    observer.finish();
+    assert.equal(observer.done, true);
+    assert.equal(observer.failed, false);
+  });
+}
+
+test("SSE usage accounting is equal for all line endings and forwards original bytes", async (t) => {
+  const encoder = new TextEncoder();
+  const wires = ["\n", "\r\n", "\r"].map(ending => encoder.encode(
+    'data: {"choices":[{"delta":{"content":"你好"}}]}' + ending + ending +
+    usageLine(65536, 12, 3) + ending + ending + "data: [DONE]" + ending + ending
+  ));
+  let calls = 0;
+  const url = await serverFor(t, {
+    async chatCompletionsStream(body) {
+      assert.equal(body.stream_options, undefined);
+      const bytes = wires[calls++];
+      return {
+        headers: new Headers({ "content-type": "text/event-stream" }),
+        body: new ReadableStream({
+          start(controller) {
+            for (let i = 0; i < bytes.length; i += 257) controller.enqueue(bytes.subarray(i, i + 257));
+            controller.close();
+          }
+        })
+      };
+    }
+  });
+  for (const wire of wires) {
+    const response = await fetch(url + "/v1/chat/completions", {
+      method: "POST", headers: auth, body: JSON.stringify({ model: "b", stream: true, messages: [] })
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), wire);
+  }
+  const { totals } = await (await fetch(url + "/admin/usage", { headers: auth })).json();
+  assert.equal(totals.calls, 3);
+  assert.equal(totals.failed_calls, 0);
+  assert.equal(totals.missing_usage_calls, 0);
+  assert.equal(totals.priced_calls, 3);
+  assert.equal(totals.prompt_tokens, 36);
+  assert.equal(totals.completion_tokens, 9);
+});
+
 test("SSE observer tolerates split events, repeated usage and oversized lines", () => {
   const observer = new StreamUsage();
   const line = 'data: {"usage":{"prompt_tokens":5,"completion_tokens":3}}';
