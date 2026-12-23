@@ -387,7 +387,14 @@ export function adminPageHtml(): string {
         setMessage("保存失败：" + (body.error?.message || response.status), "error");
         return;
       }
-      state.config = await response.json();
+      let nextConfig;
+      try {
+        nextConfig = await response.json();
+      } catch {
+        setMessage("保存结果未确认：响应内容无法解析，请手动重试保存。", "error");
+        return;
+      }
+      state.config = nextConfig;
       state.models = state.config.models || [];
       render();
       setMessage("已保存。新的 auto 请求会立即使用该配置。", "ok");

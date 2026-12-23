@@ -165,6 +165,98 @@ test("admin replaces the saved message when a save loses its connection", async 
   ]);
 });
 
+test("admin clears the saved message when a 200 save response body cannot be decoded", async () => {
+  const elements = new Map<string, ReturnType<typeof element>>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id)!;
+  };
+  const manual = { ...element(), value: "manual" };
+  const automatic = { ...element(), value: "automatic" };
+  const select = getElementById("routerModel");
+  const message = getElementById("message");
+  const requests: Array<{ router_model_id: string | null }> = [];
+  const models = [{ id: "model-a" }, { id: "model-b" }];
+  const config = {
+    router_model_mode: "manual",
+    router_model_id: "model-a",
+    configured_router_model_available: true,
+    models
+  };
+  let corruptNextSaveBody = false;
+  const script = adminPageHtml().match(/<script>([\s\S]+)<\/script>/)?.[1];
+  assert.ok(script);
+  runInNewContext(script, {
+    document: {
+      getElementById,
+      createElement: element,
+      querySelector: (selector: string) => {
+        if (selector === 'input[name="mode"]:checked') return manual.checked ? manual : automatic;
+        if (selector === 'input[value="manual"]') return manual;
+        if (selector === 'input[value="automatic"]') return automatic;
+        throw new Error("Unexpected selector: " + selector);
+      }
+    },
+    localStorage: { getItem: () => null },
+    fetch: async (url: string, options: { method?: string; body?: string }) => {
+      if (url === "/admin/usage") return { ok: false };
+      assert.equal(url, "/admin/config");
+      if (options.method === "POST") {
+        const body = JSON.parse(options.body!);
+        requests.push(body);
+        if (corruptNextSaveBody) {
+          corruptNextSaveBody = false;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => {
+              throw new SyntaxError("Unexpected token < in JSON");
+            }
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...config,
+            router_model_mode: body.router_model_id ? "manual" : "automatic",
+            router_model_id: body.router_model_id,
+            configured_router_model_available: !!body.router_model_id
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => config };
+    }
+  });
+  await setImmediate();
+  const save = () => getElementById("saveButton").listeners.get("click")!();
+
+  select.value = "model-a";
+  await save();
+  assert.match(message.textContent, /已保存/);
+
+  select.value = "model-b";
+  corruptNextSaveBody = true;
+  await save();
+  assert.match(message.textContent, /未确认/);
+  assert.doesNotMatch(message.textContent, /已保存/);
+  assert.equal(manual.checked, true);
+  assert.equal(select.value, "model-b");
+  assert.deepEqual(requests, [
+    { router_model_id: "model-a" },
+    { router_model_id: "model-b" }
+  ]);
+
+  await save();
+  assert.match(message.textContent, /已保存/);
+  assert.equal(select.value, "model-b");
+  assert.deepEqual(requests, [
+    { router_model_id: "model-a" },
+    { router_model_id: "model-b" },
+    { router_model_id: "model-b" }
+  ]);
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
