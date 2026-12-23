@@ -367,6 +367,7 @@ export function adminPageHtml(): string {
       }
     }
 
+    let saveRequest = 0;
     async function saveConfig() {
       const mode = document.querySelector('input[name="mode"]:checked').value;
       const routerModelId = mode === "manual" ? routerModelSelect.value : null;
@@ -374,6 +375,7 @@ export function adminPageHtml(): string {
         setMessage("未保存：请选择一个可用的路由模型，或切换到自动选择。", "error");
         return;
       }
+      const version = ++saveRequest;
       let response;
       try {
         response = await fetch("/admin/config", {
@@ -382,9 +384,11 @@ export function adminPageHtml(): string {
           body: JSON.stringify({ router_model_id: routerModelId })
         });
       } catch {
+        if (version !== saveRequest) return;
         setMessage("保存结果未确认：与服务器的连接中断，请手动重试保存。", "error");
         return;
       }
+      if (version !== saveRequest) return;
       if (response.status === 401) {
         apiKeyField.hidden = false;
         setMessage("保存失败：ROUTER_API_KEY 不正确。", "error");
@@ -392,6 +396,7 @@ export function adminPageHtml(): string {
       }
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
+        if (version !== saveRequest) return;
         setMessage("保存失败：" + (body.error?.message || response.status), "error");
         return;
       }
@@ -399,9 +404,11 @@ export function adminPageHtml(): string {
       try {
         nextConfig = await response.json();
       } catch {
+        if (version !== saveRequest) return;
         setMessage("保存结果未确认：响应内容无法解析，请手动重试保存。", "error");
         return;
       }
+      if (version !== saveRequest) return;
       ++configRequest;
       state.config = nextConfig;
       state.models = state.config.models || [];
