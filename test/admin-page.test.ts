@@ -630,6 +630,32 @@ function assertLatestUsage(
   assert.equal(page.usageStatus.textContent, status);
 }
 
+test("usage dashboard shows missing usage and unpriced calls for each model", async () => {
+  const row = (model: string, missing: number, unpriced: number) => ({
+    stage: "answer", model, calls: 2, failed_calls: 0, priced_calls: 0,
+    missing_usage_calls: missing, unpriced_calls: unpriced,
+    prompt_tokens: 0, completion_tokens: 0, price_source: null, known_estimate_usd: null
+  });
+  const snapshot = {
+    since: "2026-12-22T00:00:00.000Z",
+    totals: { calls: 4, failed_calls: 0, priced_calls: 0, missing_usage_calls: 1, unpriced_calls: 3, known_estimate_usd: null },
+    by_model: [row("a", 1, 1), row("b", 0, 2)]
+  };
+  const page = await loadAdminWithUsage(async () => ({ ok: true, json: async () => snapshot }));
+  const counts = () => page.usageRows.children.map(({ children }) =>
+    [children[1], children[6], children[7]].map(cell => String(cell?.textContent)));
+  const totals = page.usageStatus.textContent;
+  assert.match(totals, /缺少用量 1 次，有用量但缺价格 3 次/);
+  assert.deepEqual(counts(), [["a", "1", "1"], ["b", "0", "2"]]);
+
+  snapshot.by_model = [row("a", 0, 2), row("b", 1, 1)];
+  await page.refreshUsage();
+  assert.deepEqual(counts(), [["a", "0", "2"], ["b", "1", "1"]]);
+  assert.equal(page.usageStatus.textContent, totals);
+  assert.equal(page.pricedCount.textContent, "0 / 4");
+  assert.equal(page.estimate.textContent, "—");
+});
+
 test("usage dashboard ignores an older successful response after a newer refresh", async () => {
   const first = deferred<UsageFetchResult>();
   const second = deferred<UsageFetchResult>();

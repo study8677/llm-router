@@ -36,7 +36,7 @@ curl http://127.0.0.1:8787/admin/usage \
 
 `since` identifies the start of this process. `totals` aggregates upstream calls. `by_model` separates the requested upstream model and its role (`router` or `answer`). One auto request normally includes two calls. A failed answer followed by a new routing decision and a successful answer creates four calls.
 
-Each finished call falls into one category:
+The Admin usage table shows missing usage and missing prices separately for each model and stage. Each finished call falls into one category:
 
 | Field | Meaning |
 | --- | --- |

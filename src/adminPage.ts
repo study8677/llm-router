@@ -225,7 +225,7 @@ export function adminPageHtml(): string {
         </div>
         <div class="usage-scroll">
           <table aria-label="分模型用量">
-            <thead><tr><th>环节</th><th>模型</th><th>调用</th><th>失败</th><th>输入 / 输出 token</th><th>可估算</th><th>价格来源</th><th>估算小计</th></tr></thead>
+            <thead><tr><th>环节</th><th>模型</th><th>调用</th><th>失败</th><th>输入 / 输出 token</th><th>可估算</th><th>缺少用量</th><th>有用量但缺价格</th><th>价格来源</th><th>估算小计</th></tr></thead>
             <tbody id="usageRows"></tbody>
           </table>
         </div>
@@ -357,7 +357,8 @@ export function adminPageHtml(): string {
           const tokens = row.priced_calls + row.unpriced_calls ? row.prompt_tokens + " / " + row.completion_tokens : "—";
           const source = row.price_source === "catalog" ? "本地目录" : row.price_source === "upstream" ? "上游" : "未知";
           for (const value of [row.stage === "router" ? "路由" : "回答", row.model, row.calls, row.failed_calls,
-              tokens, row.priced_calls + " / " + row.calls, source, money(row.known_estimate_usd)]) {
+              tokens, row.priced_calls + " / " + row.calls, row.missing_usage_calls ?? "—",
+              row.unpriced_calls ?? "—", source, money(row.known_estimate_usd)]) {
             const td = document.createElement("td");
             td.textContent = value;
             tr.appendChild(td);
