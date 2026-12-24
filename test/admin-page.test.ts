@@ -743,8 +743,20 @@ async function loadAdminForConfigRace(
   await setImmediate();
   return {
     manual,
+    automatic,
     select: getElementById("routerModel"),
     message: getElementById("message"),
+    effectiveModel: getElementById("effectiveModel"),
+    editModel: (value: string) => {
+      const select = getElementById("routerModel");
+      select.value = value;
+      select.listeners.get("change")?.();
+    },
+    editMode: (mode: "manual" | "automatic") => {
+      manual.checked = mode === "manual";
+      automatic.checked = mode === "automatic";
+      (manual.checked ? manual : automatic).listeners.get("change")?.();
+    },
     refresh: () => getElementById("refreshButton").listeners.get("click")!(),
     save: () => getElementById("saveButton").listeners.get("click")!()
   };
@@ -855,3 +867,97 @@ for (const outcome of ["success", "invalid JSON", "HTTP error", "network error"]
     assert.equal(page.message.textContent, saved);
   });
 }
+
+
+test("a confirmed save preserves an unsaved model selected during the request", async () => {
+  const pending = deferred<ConfigFetchResult>();
+  const requests: Array<{ router_model_id: string | null }> = [];
+  const page = await loadAdminForConfigRace(
+    async () => ({ ok: true, json: async () => ({ ...configSnapshot("model-c"), effective_router_model_id: "model-c" }) }),
+    async (body) => {
+      requests.push(body);
+      return requests.length === 1 ? pending.promise : { ok: true, json: async () => ({ ...configSnapshot(body.router_model_id!), effective_router_model_id: body.router_model_id }) };
+    }
+  );
+  page.editModel("model-a");
+  const saving = page.save();
+  page.editModel("model-b");
+  pending.resolve({ ok: true, json: async () => ({ ...configSnapshot("model-a"), effective_router_model_id: "model-a" }) });
+  await saving;
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.manual.checked, true);
+  assert.equal(page.effectiveModel.textContent, "model-a");
+  assert.match(page.message.textContent, /未保存/);
+  assert.deepEqual(requests, [{ router_model_id: "model-a" }]);
+
+  await page.save();
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.effectiveModel.textContent, "model-b");
+  assert.match(page.message.textContent, /已保存/);
+  assert.deepEqual(requests, [{ router_model_id: "model-a" }, { router_model_id: "model-b" }]);
+});
+
+test("a confirmed save preserves a change to automatic mode during response decoding", async () => {
+  const body = deferred<ReturnType<typeof configSnapshot>>();
+  const page = await loadAdminForConfigRace(
+    async () => ({ ok: true, json: async () => configSnapshot("model-c") }),
+    async () => ({ ok: true, json: () => body.promise })
+  );
+  page.editModel("model-a");
+  const saving = page.save();
+  await setImmediate();
+  page.editMode("automatic");
+  body.resolve(configSnapshot("model-a"));
+  await saving;
+  assert.equal(page.automatic.checked, true);
+  assert.match(page.message.textContent, /未保存/);
+});
+
+test("an ordinary confirmed save is marked unsaved after subsequent form edits", async () => {
+  const page = await loadAdminForConfigRace(
+    async () => ({ ok: true, json: async () => configSnapshot("model-a") }),
+    async (body) => ({ ok: true, json: async () => configSnapshot(body.router_model_id!) })
+  );
+  await page.save();
+  assert.match(page.message.textContent, /已保存/);
+  page.editModel("model-b");
+  assert.match(page.message.textContent, /未保存/);
+  assert.doesNotMatch(page.message.textContent, /已保存/);
+  page.editModel("model-a");
+  assert.doesNotMatch(page.message.textContent, /未保存/);
+  page.editMode("automatic");
+  assert.match(page.message.textContent, /未保存/);
+});
+
+test("reverting to the submitted selection while saving produces a normal confirmation", async () => {
+  const pending = deferred<ConfigFetchResult>();
+  const page = await loadAdminForConfigRace(
+    async () => ({ ok: true, json: async () => configSnapshot("model-c") }),
+    async () => pending.promise
+  );
+  page.editModel("model-a");
+  const saving = page.save();
+  page.editModel("model-b");
+  page.editModel("model-a");
+  pending.resolve({ ok: true, json: async () => configSnapshot("model-a") });
+  await saving;
+  assert.equal(page.select.value, "model-a");
+  assert.match(page.message.textContent, /已保存/);
+});
+
+test("an explicit refresh discards the draft instead of restoring it on save completion", async () => {
+  const pending = deferred<ConfigFetchResult>();
+  const page = await loadAdminForConfigRace(
+    async () => ({ ok: true, json: async () => configSnapshot("model-c") }),
+    async () => pending.promise
+  );
+  page.editModel("model-a");
+  const saving = page.save();
+  page.editModel("model-b");
+  await page.refresh();
+  assert.equal(page.select.value, "model-c");
+  pending.resolve({ ok: true, json: async () => configSnapshot("model-a") });
+  await saving;
+  assert.equal(page.select.value, "model-a");
+  assert.match(page.message.textContent, /已保存/);
+});
