@@ -277,6 +277,9 @@ export function adminPageHtml(): string {
     document.getElementById("saveButton").addEventListener("click", saveConfig);
     document.getElementById("refreshButton").addEventListener("click", loadConfig);
     document.getElementById("refreshUsage").addEventListener("click", loadUsage);
+    routerModelSelect.addEventListener("change", onConfigEdit);
+    document.querySelector('input[value="manual"]').addEventListener("change", onConfigEdit);
+    document.querySelector('input[value="automatic"]').addEventListener("change", onConfigEdit);
     apiKeyInput.addEventListener("change", () => {
       localStorage.setItem("llm-router-admin-key", apiKeyInput.value);
       loadConfig();
@@ -367,10 +370,32 @@ export function adminPageHtml(): string {
       }
     }
 
+    let editVersion = 0;
+    let renderedEditVersion = 0;
+
+    function draftSelection() {
+      const mode = document.querySelector('input[name="mode"]:checked').value;
+      return { mode, routerModelId: mode === "manual" ? routerModelSelect.value : null };
+    }
+
+    function matchesConfig(draft, config) {
+      return config && draft.mode === config.router_model_mode && draft.routerModelId === config.router_model_id;
+    }
+
+    function showUnsaved() {
+      setMessage("当前选择尚未保存，请点击保存配置。", "");
+    }
+
+    function onConfigEdit() {
+      ++editVersion;
+      if (matchesConfig(draftSelection(), state.config)) setMessage("", "");
+      else showUnsaved();
+    }
+
     let saveRequest = 0;
     async function saveConfig() {
-      const mode = document.querySelector('input[name="mode"]:checked').value;
-      const routerModelId = mode === "manual" ? routerModelSelect.value : null;
+      const { mode, routerModelId } = draftSelection();
+      const submittedEditVersion = editVersion;
       if (mode === "manual" && (!routerModelId || !state.models.some((model) => model.id === routerModelId))) {
         setMessage("未保存：请选择一个可用的路由模型，或切换到自动选择。", "error");
         return;
@@ -409,17 +434,24 @@ export function adminPageHtml(): string {
         return;
       }
       if (version !== saveRequest) return;
+      const draft = draftSelection();
+      const preserveDraft = editVersion !== submittedEditVersion && editVersion !== renderedEditVersion &&
+        !matchesConfig(draft, nextConfig);
       ++configRequest;
       state.config = nextConfig;
       state.models = state.config.models || [];
-      render();
-      setMessage("已保存。新的 auto 请求会立即使用该配置。", "ok");
+      render(preserveDraft ? draft : null);
+      if (preserveDraft) showUnsaved();
+      else setMessage("已保存。新的 auto 请求会立即使用该配置。", "ok");
     }
 
-    function render() {
+    function render(draft = null) {
       const config = state.config;
       const manual = config.router_model_mode === "manual";
-      document.querySelector('input[value="' + (manual ? "manual" : "automatic") + '"]').checked = true;
+      const draftManual = draft ? draft.mode === "manual" : manual;
+      document.querySelector('input[value="manual"]').checked = draftManual;
+      document.querySelector('input[value="automatic"]').checked = !draftManual;
+      renderedEditVersion = editVersion;
       routerModelSelect.innerHTML = "";
       for (const model of state.models) {
         const option = document.createElement("option");
@@ -427,7 +459,8 @@ export function adminPageHtml(): string {
         option.textContent = model.id + (model.price ? " · $" + model.price.input_usd_per_1m_tokens + "/" + model.price.output_usd_per_1m_tokens : " · price unknown");
         routerModelSelect.appendChild(option);
       }
-      routerModelSelect.value = config.router_model_id || config.automatic_router_model_id || state.models[0]?.id || "";
+      routerModelSelect.value = draft?.mode === "manual" ? draft.routerModelId :
+        config.router_model_id || config.automatic_router_model_id || state.models[0]?.id || "";
       document.getElementById("effectiveModel").textContent = config.effective_router_model_id || "-";
       document.getElementById("automaticModel").textContent = config.automatic_router_model_id || "-";
       document.getElementById("modelCount").textContent = String(state.models.length);
