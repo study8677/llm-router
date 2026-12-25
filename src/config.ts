@@ -80,8 +80,13 @@ function normalizeBaseUrl(raw: string): string {
 export function loadConfig(): AppConfig {
   loadDotEnvFile();
 
+  const port = intEnv("PORT", 8787);
+  if (port > 65535) {
+    throw new Error("PORT must be at most 65535");
+  }
+
   return {
-    port: intEnv("PORT", 8787),
+    port,
     upstreamBaseUrl: normalizeBaseUrl(requiredEnv("UPSTREAM_BASE_URL")),
     upstreamApiKey: requiredEnv("UPSTREAM_API_KEY"),
     routerApiKey: process.env.ROUTER_API_KEY?.trim() || undefined,

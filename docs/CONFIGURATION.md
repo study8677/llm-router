@@ -13,7 +13,7 @@ LLM Router reads configuration from environment variables. A local `.env` file i
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PORT` | `8787` | Local HTTP port. |
+| `PORT` | `8787` | Local HTTP port (integer from 1 to 65535). |
 | `ROUTER_API_KEY` | empty | If set, clients must call the router with `Authorization: Bearer <ROUTER_API_KEY>`. |
 | `UPSTREAM_TIMEOUT_MS` | `30000` | Deadline in milliseconds through the complete JSON response or the first stream bytes, then a fresh timeout for each pending stream read. |
 | `AUTO_MAX_ATTEMPTS` | `2` | Maximum answer-model attempts for auto requests. |
