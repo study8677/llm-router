@@ -987,3 +987,40 @@ test("an explicit refresh discards the draft instead of restoring it on save com
   assert.equal(page.select.value, "model-a");
   assert.match(page.message.textContent, /已保存/);
 });
+
+test("refresh retains a newer model edit, including when an earlier save then completes", async () => {
+  const refreshing = deferred<ConfigFetchResult>();
+  const saving = deferred<ConfigFetchResult>();
+  const reads = [Promise.resolve<ConfigFetchResult>({ ok: true, json: async () => configSnapshot("model-a") }), refreshing.promise];
+  const page = await loadAdminForConfigRace(() => reads.shift()!, () => saving.promise);
+  const save = page.save();
+  const refresh = page.refresh();
+  page.editModel("model-b");
+  refreshing.resolve({ ok: true, json: async () => ({ ...configSnapshot("model-c"), effective_router_model_id: "model-c" }) });
+  await refresh;
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.effectiveModel.textContent, "model-c");
+  assert.match(page.message.textContent, /未保存/);
+
+  saving.resolve({ ok: true, json: async () => configSnapshot("model-a") });
+  await save;
+  assert.equal(page.select.value, "model-b");
+  assert.match(page.message.textContent, /未保存/);
+});
+
+test("refresh clears the unsaved notice when an edit made during decoding matches its response", async () => {
+  const decoding = deferred<ReturnType<typeof configSnapshot>>();
+  const reads = [
+    { ok: true, json: async () => configSnapshot("model-a") },
+    { ok: true, json: () => decoding.promise }
+  ];
+  const page = await loadAdminForConfigRace(async () => reads.shift()!, async () => assert.fail("unexpected save"));
+  const refresh = page.refresh();
+  await setImmediate();
+  page.editModel("model-b");
+  assert.match(page.message.textContent, /未保存/);
+  decoding.resolve(configSnapshot("model-b"));
+  await refresh;
+  assert.equal(page.select.value, "model-b");
+  assert.doesNotMatch(page.message.textContent, /未保存/);
+});
