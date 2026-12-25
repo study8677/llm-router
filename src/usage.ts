@@ -55,7 +55,7 @@ export class StreamUsage {
   }
 
   private discardLine() {
-    this.skippingEvent = true;
+    if (this.eventData.length > 0) this.skippingEvent = true;
     this.eventData = [];
     this.eventSize = 0;
   }
@@ -70,6 +70,10 @@ export class StreamUsage {
     const rawValue = line.slice(5);
     const data = rawValue.startsWith(" ") ? rawValue.slice(1) : rawValue;
     if (this.skippingEvent) return;
+    // Fast path for complete single-line events (including streams that omit
+    // blank-line separators between events), while keeping incomplete lines
+    // buffered until the blank line or EOF for multiline SSE events.
+    if (this.eventData.length === 0 && this.applyData(data)) return;
     const nextSize = this.eventSize + data.length + (this.eventData.length > 0 ? 1 : 0);
     if (nextSize > MAX_EVENT_BYTES) {
       this.discardLine();
@@ -79,6 +83,24 @@ export class StreamUsage {
     this.eventSize = nextSize;
   }
 
+  private applyData(raw: string): boolean {
+    const data = raw.trim();
+    if (!data) return false;
+    if (data === "[DONE]") {
+      this.done = true;
+      return true;
+    }
+    try {
+      const value = JSON.parse(data);
+      if (value?.error) this.failed = true;
+      // Usage is cumulative, even if the relay repeats it in multiple chunks.
+      this.tokens = tokensFrom(value) ?? this.tokens;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private flushEvent() {
     const dataLines = this.eventData;
     const skipped = this.skippingEvent;
@@ -86,19 +108,7 @@ export class StreamUsage {
     this.eventSize = 0;
     this.skippingEvent = false;
     if (skipped || dataLines.length === 0) return;
-    const data = dataLines.join("\n").trim();
-    if (data === "[DONE]") {
-      this.done = true;
-      return;
-    }
-    try {
-      const value = JSON.parse(data);
-      if (value?.error) this.failed = true;
-      // Usage is cumulative, even if the relay repeats it in multiple chunks.
-      this.tokens = tokensFrom(value) ?? this.tokens;
-    } catch {
-      // Unrecognized SSE events are passed through verbatim.
-    }
+    this.applyData(dataLines.join("\n"));
   }
 }
 
