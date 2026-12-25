@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePositiveInteger, parseUpstreamTimeoutMs } from "../src/config.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, parsePositiveInteger, parseUpstreamTimeoutMs } from "../src/config.js";
 
 test("upstream timeout respects the Node.js timer range", () => {
   assert.equal(parseUpstreamTimeoutMs(undefined), 30_000);
@@ -30,4 +33,39 @@ test("positive integer parser rejects malformed, fractional, zero and unsafe val
       /UPSTREAM_TIMEOUT_MS must be a positive integer/
     );
   }
+});
+
+test("configuration restricts PORT to valid listening ports", (t) => {
+  const cwd = process.cwd();
+  const env = process.env;
+  const dir = mkdtempSync(join(tmpdir(), "llm-router-port-"));
+  t.after(() => {
+    process.env = env;
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.chdir(dir);
+  process.env = {
+    UPSTREAM_BASE_URL: "https://relay.invalid",
+    UPSTREAM_API_KEY: "test-only",
+    UPSTREAM_TIMEOUT_MS: "65536",
+    AUTO_MAX_ATTEMPTS: "65536"
+  };
+
+  const config = loadConfig();
+  assert.equal(config.port, 8787);
+  assert.equal(config.upstreamTimeoutMs, 65536);
+  assert.equal(config.autoMaxAttempts, 65536);
+  for (const [raw, expected] of [["", 8787], ["  ", 8787], ["1", 1], [" 65535 ", 65535]] as const) {
+    process.env.PORT = raw;
+    assert.equal(loadConfig().port, expected);
+  }
+
+  for (const raw of ["0", "-1", "2.5", "1e3", "65535abc", "9007199254740992"]) {
+    process.env.PORT = raw;
+    assert.throws(() => loadConfig(), /PORT must be a positive integer/);
+  }
+
+  process.env.PORT = "65536";
+  assert.throws(() => loadConfig(), /PORT.*65535/);
 });
