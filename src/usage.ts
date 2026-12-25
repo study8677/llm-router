@@ -29,9 +29,13 @@ export class StreamUsage {
 
   push(chunk: Uint8Array) {
     const text = this.decoder.decode(chunk, { stream: true });
+    // SSE accepts CRLF, CR and LF. A CRLF split across chunks may produce
+    // an empty line, which this metadata-only observer ignores.
+    const lineEnding = /\r\n|[\r\n]/g;
     let start = 0;
     while (start < text.length && !this.done) {
-      const end = text.indexOf("\n", start);
+      const delimiter = lineEnding.exec(text);
+      const end = delimiter?.index ?? -1;
       const part = text.slice(start, end < 0 ? text.length : end);
       if (this.pending.length + part.length > MAX_EVENT_BYTES) this.skipping = true;
       if (!this.skipping) this.pending += part;
@@ -40,7 +44,7 @@ export class StreamUsage {
       else this.discardLine();
       this.pending = "";
       this.skipping = false;
-      start = end + 1;
+      start = lineEnding.lastIndex;
     }
   }
 
