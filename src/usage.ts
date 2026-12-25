@@ -12,12 +12,17 @@ function tokensFrom(response: unknown): Tokens | undefined {
   return { prompt_tokens, completion_tokens };
 }
 
-// Keep at most one bounded SSE line. Observe only metadata. Never re-encode
+const MAX_EVENT_BYTES = 65536;
+
+// Keep at most one bounded SSE event. Observe only metadata. Never re-encode
 // the original bytes or add stream_options to the client's upstream request.
 export class StreamUsage {
   private readonly decoder = new TextDecoder();
   private pending = "";
   private skipping = false;
+  private eventData: string[] = [];
+  private eventSize = 0;
+  private skippingEvent = false;
   tokens?: Tokens;
   done = false;
   failed = false;
@@ -28,10 +33,11 @@ export class StreamUsage {
     while (start < text.length && !this.done) {
       const end = text.indexOf("\n", start);
       const part = text.slice(start, end < 0 ? text.length : end);
-      if (this.pending.length + part.length > 65536) this.skipping = true;
+      if (this.pending.length + part.length > MAX_EVENT_BYTES) this.skipping = true;
       if (!this.skipping) this.pending += part;
       if (end < 0) break;
       if (!this.skipping) this.line(this.pending);
+      else this.discardLine();
       this.pending = "";
       this.skipping = false;
       start = end + 1;
@@ -39,25 +45,70 @@ export class StreamUsage {
   }
 
   finish() {
-    if (!this.skipping && !this.done) this.line(this.pending + this.decoder.decode());
+    if (!this.done) {
+      const tail = this.pending + this.decoder.decode();
+      if (!this.skipping && tail.length > 0) this.line(tail);
+      else if (this.skipping) this.discardLine();
+      this.flushEvent();
+    }
     this.pending = "";
   }
 
-  private line(line: string) {
+  private discardLine() {
+    if (this.eventData.length > 0) this.skippingEvent = true;
+    this.eventData = [];
+    this.eventSize = 0;
+  }
+
+  private line(raw: string) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === "") {
+      this.flushEvent();
+      return;
+    }
     if (!line.startsWith("data:")) return;
-    const data = line.slice(5).trim();
+    const rawValue = line.slice(5);
+    const data = rawValue.startsWith(" ") ? rawValue.slice(1) : rawValue;
+    if (this.skippingEvent) return;
+    // Fast path for complete single-line events (including streams that omit
+    // blank-line separators between events), while keeping incomplete lines
+    // buffered until the blank line or EOF for multiline SSE events.
+    if (this.eventData.length === 0 && this.applyData(data)) return;
+    const nextSize = this.eventSize + data.length + (this.eventData.length > 0 ? 1 : 0);
+    if (nextSize > MAX_EVENT_BYTES) {
+      this.discardLine();
+      return;
+    }
+    this.eventData.push(data);
+    this.eventSize = nextSize;
+  }
+
+  private applyData(raw: string): boolean {
+    const data = raw.trim();
+    if (!data) return false;
     if (data === "[DONE]") {
       this.done = true;
-      return;
+      return true;
     }
     try {
       const value = JSON.parse(data);
       if (value?.error) this.failed = true;
       // Usage is cumulative, even if the relay repeats it in multiple chunks.
       this.tokens = tokensFrom(value) ?? this.tokens;
+      return true;
     } catch {
-      // Unrecognized SSE events are passed through verbatim.
+      return false;
     }
+  }
+
+  private flushEvent() {
+    const dataLines = this.eventData;
+    const skipped = this.skippingEvent;
+    this.eventData = [];
+    this.eventSize = 0;
+    this.skippingEvent = false;
+    if (skipped || dataLines.length === 0) return;
+    this.applyData(dataLines.join("\n"));
   }
 }
 

@@ -319,3 +319,55 @@ test("client-aborted pre-first-byte auto stream is recorded once without retry o
     [["router", "a", 1, 0], ["answer", "b", 1, 1]]
   );
 });
+
+
+test("StreamUsage recognizes usage JSON spanning multiple SSE data lines (whole and byte-by-byte)", () => {
+  const sse = [
+    'data: {"choices":[],',
+    'data: "usage":{"prompt_tokens":5,"completion_tokens":3}}',
+    "",
+    "data: [DONE]",
+    "",
+  ].join("\n");
+  const bytes = new TextEncoder().encode(sse);
+
+  const whole = new StreamUsage();
+  whole.push(bytes);
+  whole.finish();
+  assert.deepEqual(whole.tokens, { prompt_tokens: 5, completion_tokens: 3 });
+  assert.equal(whole.done, true);
+
+  const chunked = new StreamUsage();
+  for (let i = 0; i < bytes.length; i++) chunked.push(bytes.subarray(i, i + 1));
+  chunked.finish();
+  assert.deepEqual(chunked.tokens, { prompt_tokens: 5, completion_tokens: 3 });
+  assert.equal(chunked.done, true);
+});
+
+test("StreamUsage recovers after an oversized multiline SSE event", () => {
+  const big = "x".repeat(40000);
+  const sse = [
+    `data: {"a":"${big}",`,
+    `data: "b":"${big}"}`,
+    "",
+    'data: {"usage":{"prompt_tokens":7,"completion_tokens":4}}',
+    "",
+    "data: [DONE]",
+    "",
+  ].join("\n");
+
+  const observer = new StreamUsage();
+  observer.push(new TextEncoder().encode(sse));
+  observer.finish();
+  assert.deepEqual(observer.tokens, { prompt_tokens: 7, completion_tokens: 4 });
+  assert.equal(observer.done, true);
+});
+
+test("StreamUsage preserves single-line events with CRLF and missing trailing blank line", () => {
+  const sse = 'data: {"usage":{"prompt_tokens":2,"completion_tokens":9}}\r\n\r\ndata: {"usage":{"prompt_tokens":6,"completion_tokens":11}}';
+  const observer = new StreamUsage();
+  observer.push(new TextEncoder().encode(sse));
+  observer.finish();
+  assert.deepEqual(observer.tokens, { prompt_tokens: 6, completion_tokens: 11 });
+  assert.equal(observer.done, false);
+});
