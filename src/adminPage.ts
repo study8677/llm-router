@@ -247,7 +247,11 @@ export function adminPageHtml(): string {
     const message = document.getElementById("message");
     const modePill = document.getElementById("modePill");
 
-    apiKeyInput.value = localStorage.getItem("llm-router-admin-key") || "";
+    try {
+      apiKeyInput.value = localStorage.getItem("llm-router-admin-key") || "";
+    } catch {
+      apiKeyInput.value = "";
+    }
     let healthRequest = 0;
     document.getElementById("checkHealth").addEventListener("click", async () => {
       const version = ++healthRequest;
@@ -281,7 +285,11 @@ export function adminPageHtml(): string {
     document.querySelector('input[value="manual"]').addEventListener("change", onConfigEdit);
     document.querySelector('input[value="automatic"]').addEventListener("change", onConfigEdit);
     apiKeyInput.addEventListener("change", () => {
-      localStorage.setItem("llm-router-admin-key", apiKeyInput.value);
+      try {
+        localStorage.setItem("llm-router-admin-key", apiKeyInput.value);
+      } catch {
+        // The current page can still use the key from the input.
+      }
       loadConfig();
     });
 
