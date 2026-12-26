@@ -6,7 +6,7 @@ export class ModelRegistry {
 
   constructor(models: OpenAIModel[]) {
     this.pricedModels = models
-      .filter((model) => typeof model.id === "string" && model.id.trim() !== "")
+      .filter((model) => typeof model?.id === "string" && model.id.trim() !== "")
       .map((model) => ({ model, price: resolveModelPrice(model) }));
   }
 
