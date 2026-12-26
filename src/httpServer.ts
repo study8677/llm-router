@@ -1,5 +1,5 @@
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { AppConfig, ChatCompletionRequest, OpenAIModel, VIRTUAL_MODELS } from "./types.js";
 import { StreamUsage } from "./usage.js";
@@ -37,10 +37,25 @@ export function createHttpServer(state: AppState) {
   return createServer(async (req, res) => {
     const requestId = randomUUID();
     const started = Date.now();
+    const logAborted = () => logEvent({
+      request_id: requestId,
+      event: "request_aborted",
+      duration_ms: Date.now() - started,
+      status: 499,
+      error: "client_closed_request"
+    });
+    if (!canStartResponse(res)) return logAborted();
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
     res.setHeader("x-llm-router-request-id", requestId);
 
     try {
-      const url = new URL(req.url ?? "/", "http://localhost");
+      if (!req.url?.startsWith("/") || req.url.startsWith("//") || req.url.includes("\\")) {
+        throw new RouterError(400, "invalid_request_error", "Invalid request URL");
+      }
+      const url = new URL(req.url, "http://localhost");
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/admin" || url.pathname === "/config")) {
         sendHtml(res, 200, adminPageHtml());
         return;
@@ -79,6 +94,7 @@ export function createHttpServer(state: AppState) {
           event: "admin_config_updated",
           router_model: routerModelId ?? "automatic"
         });
+        if (!canStartResponse(res)) return logAborted();
         sendJson(res, 200, adminConfigResponse(state));
         return;
       }
@@ -89,22 +105,23 @@ export function createHttpServer(state: AppState) {
       }
 
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
+        res.once("close", onClose);
         const body = (await readJson(req)) as ChatCompletionRequest;
+        if (!canStartResponse(res)) return logAborted();
         const originalModel = typeof body.model === "string" ? body.model : undefined;
-        const abortController = new AbortController();
-        res.once("close", () => {
-          if (!res.writableEnded) abortController.abort();
-        });
         if (body.stream === true) {
           const result = await state.engine.handleChatCompletionStream(body, requestId, abortController.signal);
-          res.setHeader("x-llm-router-original-model", originalModel ?? "");
-          res.setHeader("x-llm-router-target-model", result.targetModel);
           const usage = new StreamUsage();
           let complete = false;
           try {
-            await sendEventStream(res, result.stream, abortController, usage);
+            if (!canStartResponse(res)) {
+              await result.stream.body.cancel().catch(() => {});
+              return logAborted();
+            }
+            setModelHeaders(res, originalModel, result.targetModel);
+            await sendEventStream(res, result.stream, abortController.signal, usage);
             usage.finish();
-            complete = usage.done && !usage.failed && !abortController.signal.aborted;
+            complete = usage.done && !usage.failed && !abortController.signal.aborted && res.writableEnded;
           } finally {
             state.engine.usage.record("answer", result.targetModel, usage.tokens, !complete);
           }
@@ -121,8 +138,8 @@ export function createHttpServer(state: AppState) {
         }
 
         const result = await state.engine.handleChatCompletion(body, requestId, abortController.signal);
-        res.setHeader("x-llm-router-original-model", originalModel ?? "");
-        res.setHeader("x-llm-router-target-model", result.targetModel);
+        if (!canStartResponse(res)) return logAborted();
+        setModelHeaders(res, originalModel, result.targetModel);
         sendJson(res, 200, result.response);
         logEvent({
           request_id: requestId,
@@ -137,8 +154,9 @@ export function createHttpServer(state: AppState) {
 
       sendJson(res, 404, openAIError(404, "not_found", "Route not found").body);
     } catch (error) {
-      const normalized = normalizeError(error);
-      if (res.headersSent) {
+      const normalized = normalizeError(error, state.config.upstreamApiKey);
+      if (!canStartResponse(res)) {
+        if (!res.headersSent) return logAborted();
         logEvent({
           request_id: requestId,
           event: "request_failed_after_headers",
@@ -146,11 +164,12 @@ export function createHttpServer(state: AppState) {
           status: normalized.status,
           error: normalized.body.error.code
         });
-        if (!res.writableEnded) {
-          res.destroy(error instanceof Error ? error : undefined);
+        if (!res.writableEnded && !res.destroyed) {
+          res.destroy();
         }
         return;
       }
+      if (normalized.status === 413 && !req.complete) res.shouldKeepAlive = false;
       sendJson(res, normalized.status, normalized.body);
       logEvent({
         request_id: requestId,
@@ -159,17 +178,40 @@ export function createHttpServer(state: AppState) {
         status: normalized.status,
         error: normalized.body.error.code
       });
+    } finally {
+      res.off("close", onClose);
     }
   });
+}
+
+function canWrite(res: ServerResponse): boolean {
+  return !res.writableEnded && !res.destroyed && !res.socket?.destroyed;
+}
+
+function canStartResponse(res: ServerResponse): boolean {
+  return !res.headersSent && canWrite(res);
+}
+
+function setModelHeaders(res: ServerResponse, original: string | undefined, target: string): void {
+  // A valid JSON model ID need not be representable as an HTTP header.
+  if (original && /^[\x20-\x7e]+$/.test(original)) res.setHeader("x-llm-router-original-model", original);
+  if (/^[\x20-\x7e]+$/.test(target)) res.setHeader("x-llm-router-target-model", target);
+}
+
+function digest(key: string): Buffer {
+  return createHash("sha256").update(key).digest();
 }
 
 function authorize(req: IncomingMessage, config: AppConfig): boolean {
   if (!config.routerApiKey) {
     return true;
   }
-  const header = req.headers.authorization;
-  const keyHeader = req.headers["x-router-api-key"];
-  return header === `Bearer ${config.routerApiKey}` || keyHeader === config.routerApiKey;
+  const { authorization, "x-router-api-key": keys } = req.headersDistinct;
+  if ((authorization && authorization.length !== 1) || (keys && keys.length !== 1)) return false;
+  const bearer = authorization?.[0].match(/^Bearer[ \t]+(\S+)$/i)?.[1];
+  const expected = digest(config.routerApiKey);
+  return (bearer !== undefined && timingSafeEqual(digest(bearer), expected)) ||
+    (keys !== undefined && timingSafeEqual(digest(keys[0]), expected));
 }
 
 function modelsResponse(upstreamModels: OpenAIModel[]) {
@@ -186,20 +228,29 @@ function modelsResponse(upstreamModels: OpenAIModel[]) {
   };
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  let bytes = 0;
+  const tooLarge = () => new RouterError(413, "payload_too_large", "Request body exceeds 10 MiB");
+  if (Number(req.headers["content-length"]) > MAX_BODY_BYTES) throw tooLarge();
+  // Keep the socket writable long enough to send a 413 on chunked uploads.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) throw tooLarge();
+    chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (!raw) {
-    throw new RouterError(400, "invalid_request_error", "Request body must be JSON");
-  }
+  let body: unknown;
   try {
-    return JSON.parse(raw);
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     throw new RouterError(400, "invalid_request_error", "Request body must be valid JSON");
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new RouterError(400, "invalid_request_error", "Request body must be a JSON object");
+  }
+  return body as Record<string, unknown>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -241,12 +292,8 @@ function adminConfigResponse(state: AppState) {
   };
 }
 
-function parseRouterModelId(body: unknown): string | undefined {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new RouterError(400, "invalid_request_error", "Request body must be a JSON object");
-  }
-
-  const value = (body as { router_model_id?: unknown; routerModelId?: unknown }).router_model_id ?? (body as { routerModelId?: unknown }).routerModelId;
+function parseRouterModelId(body: Record<string, unknown>): string | undefined {
+  const value = body.router_model_id ?? body.routerModelId;
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -258,41 +305,51 @@ function parseRouterModelId(body: unknown): string | undefined {
   return trimmed || undefined;
 }
 
-async function sendEventStream(res: ServerResponse, stream: UpstreamStreamResponse, abortController: AbortController, usage: StreamUsage): Promise<void> {
-  res.statusCode = 200;
-  res.setHeader("content-type", stream.headers.get("content-type") ?? "text/event-stream; charset=utf-8");
-  res.setHeader("cache-control", stream.headers.get("cache-control") ?? "no-cache");
-  res.setHeader("connection", "keep-alive");
-  res.setHeader("x-accel-buffering", "no");
-
+async function sendEventStream(res: ServerResponse, stream: UpstreamStreamResponse, signal: AbortSignal, usage: StreamUsage): Promise<void> {
+  if (signal.aborted) {
+    await stream.body.cancel().catch(() => {});
+    return;
+  }
+  const reader = stream.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  let upstreamDone = false;
+  signal.addEventListener("abort", cancel, { once: true });
   try {
-    for await (const chunk of stream.body as unknown as AsyncIterable<Uint8Array>) {
-      if (res.writableEnded || abortController.signal.aborted) {
+    res.statusCode = 200;
+    const type = stream.headers.get("content-type");
+    res.setHeader("content-type", type && /^text\/event-stream(?:;|$)/i.test(type) ? type : "text/event-stream; charset=utf-8");
+    res.setHeader("cache-control", stream.headers.get("cache-control") ?? "no-cache");
+    res.setHeader("x-accel-buffering", "no");
+
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) {
+        upstreamDone = true;
         break;
       }
-      usage.push(chunk);
-      if (!res.write(Buffer.from(chunk))) {
-        await once(res, "drain", { signal: abortController.signal });
+      if (signal.aborted || !canWrite(res)) return;
+      usage.push(value);
+      if (!res.write(value)) {
+        try {
+          await once(res, "drain", { signal });
+        } catch (error) {
+          if (signal.aborted) break;
+          throw error;
+        }
       }
     }
+    if (!signal.aborted && canWrite(res)) res.end();
   } finally {
-    if (res.writableEnded || res.destroyed) {
-      abortController.abort();
-    }
-  }
-
-  if (!res.writableEnded) {
-    res.end();
+    signal.removeEventListener("abort", cancel);
+    if (!upstreamDone && !signal.aborted) cancel();
+    reader.releaseLock();
   }
 }
 
-function normalizeError(error: unknown) {
-  if (error instanceof RouterError) {
-    return openAIError(error.status, error.code, error.message, error.type);
+function normalizeError(error: unknown, secret: string) {
+  const message = sanitizeErrorMessage(error instanceof Error ? error.message : String(error), secret);
+  if (error instanceof RouterError || error instanceof UpstreamError) {
+    return openAIError(error.status, error.code, message, error.type);
   }
-  if (error instanceof UpstreamError) {
-    return openAIError(error.status, error.code, sanitizeErrorMessage(error.message), error.type);
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  return openAIError(500, "internal_error", sanitizeErrorMessage(message), "server_error");
+  return openAIError(500, "internal_error", message, "server_error");
 }
