@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, parsePositiveInteger, parseUpstreamTimeoutMs } from "../src/config.js";
@@ -68,4 +68,42 @@ test("configuration restricts PORT to valid listening ports", (t) => {
 
   process.env.PORT = "65536";
   assert.throws(() => loadConfig(), /PORT.*65535/);
+});
+
+test("dotenv handles exports, comments, empty values and existing environment overrides", (t) => {
+  const cwd = process.cwd();
+  const env = process.env;
+  const dir = mkdtempSync(join(tmpdir(), "llm-router-env-"));
+  t.after(() => {
+    process.env = env;
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.chdir(dir);
+  process.env = { PORT: "9000", ROUTER_API_KEY: "" };
+  writeFileSync(".env", [
+    "# comment", "", "invalid", "=ignored", "not a key=ignored",
+    'export UPSTREAM_BASE_URL = "https://relay.invalid/prefix///" # comment',
+    "UPSTREAM_API_KEY=abc#123== # trailing comment",
+    "PORT=8888", "ROUTER_API_KEY=ignored", "EMPTY=", "COMMENT= # empty",
+    "LLM_ROUTER_CONFIG_PATH='path with # spaces' # comment",
+    "export AUTO_MAX_ATTEMPTS=4", "UPSTREAM_TIMEOUT_MS=2000 # ms"
+  ].join("\r\n"));
+  assert.deepEqual(loadConfig(), {
+    port: 9000, upstreamBaseUrl: "https://relay.invalid/prefix", upstreamApiKey: "abc#123==",
+    routerApiKey: undefined, runtimeConfigPath: "path with # spaces", autoMaxAttempts: 4, upstreamTimeoutMs: 2000
+  });
+  assert.equal(process.env.EMPTY, "");
+  assert.equal(process.env.COMMENT, "");
+  assert.equal(process.env["not a key"], undefined);
+
+  for (const url of ["relay", "http:/example.org", "https:///relay", "ftp://relay", "file:///a", "https://host:65536",
+    "https://user:secret@host", "https://secret@host", "http://host?x=y", "https://host/#test", "http://host\\path", "http://bad host"]) {
+    process.env.UPSTREAM_BASE_URL = url;
+    assert.throws(() => loadConfig(), { message: /^UPSTREAM_BASE_URL .*HTTP.*$/ });
+  }
+  process.env.UPSTREAM_BASE_URL = " http://[::1]:8080/a%20b/// ";
+  assert.equal(loadConfig().upstreamBaseUrl, "http://[::1]:8080/a%20b");
+  process.env.UPSTREAM_API_KEY = "  ";
+  assert.throws(() => loadConfig(), /Missing required environment variable: UPSTREAM_API_KEY/);
 });

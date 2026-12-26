@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { AddressInfo } from "node:net";
-import { mkdtemp, mkdir, readdir, rm, rmdir } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RuntimeConfigStore } from "../src/runtimeConfig.js";
@@ -11,6 +11,19 @@ import { ModelRegistry } from "../src/modelRegistry.js";
 import { UsageMeter } from "../src/usage.js";
 import { createAppState, createHttpServer } from "../src/httpServer.js";
 import { UpstreamClient } from "../src/upstream.js";
+
+test("invalid runtime updates reject asynchronously and leave queued saves intact", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "llm-router-validation-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "config.json");
+  const store = new RuntimeConfigStore(path);
+  const first = store.update({ routerModelId: "first" });
+  await assert.rejects(() => store.update(JSON.parse('{"routerModelId":42}')), /must be a string or null/);
+  assert.deepEqual(await first, { routerModelId: "first" });
+  assert.deepEqual(store.get(), { routerModelId: "first" });
+  await store.update({ routerModelId: "last" });
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { routerModelId: "last" });
+});
 
 test("a failed save preserves the active model and the next saves commit in order", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "llm-router-operations-"));
@@ -237,4 +250,37 @@ test("admin endpoints require ROUTER_API_KEY while /admin shell stays accessible
     })).status,
     200
   );
+});
+
+test("independent stores racing on one path commit whole files and leave no temporary files", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "llm-router-race-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "config.json");
+  const values = Array.from({ length: 16 }, (_, i) => ({ routerModelId: "model-" + i }));
+  assert.deepEqual(await Promise.all(values.map((value) => new RuntimeConfigStore(path).update(value))), values);
+  const saved = await readFile(path, "utf8");
+  assert.ok(values.some((value) => saved === JSON.stringify(value, null, 2) + "\n"));
+  assert.deepEqual(await readdir(dir), ["config.json"]);
+});
+
+test("corrupt runtime configuration fails explicitly without exposing contents or losing active state", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "llm-router-corrupt-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "config.json");
+  const store = new RuntimeConfigStore(path);
+  await writeFile(path, '{"router_model_id":"  selected  "}');
+  await store.load();
+  for (const raw of ["private contents", "null", "[]", '{"routerModelId":42}']) {
+    await writeFile(path, raw);
+    await assert.rejects(store.load(), (error: Error) => {
+      assert.match(error.message, /runtime/i);
+      assert.doesNotMatch(error.message, /private contents/);
+      return true;
+    });
+    assert.deepEqual(store.get(), { routerModelId: "selected" });
+    assert.equal(await readFile(path, "utf8"), raw);
+  }
+  await store.update({ routerModelId: " " });
+  await store.load();
+  assert.deepEqual(store.get(), {});
 });

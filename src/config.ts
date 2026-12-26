@@ -10,7 +10,7 @@ function loadDotEnvFile(): void {
 
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   for (const line of lines) {
-    const trimmed = line.trim();
+    const trimmed = line.trim().replace(/^export\s+/, "");
     if (!trimmed || trimmed.startsWith("#")) {
       continue;
     }
@@ -21,18 +21,17 @@ function loadDotEnvFile(): void {
     }
 
     const key = trimmed.slice(0, separator).trim();
-    const value = unquote(trimmed.slice(separator + 1).trim());
-    if (key && process.env[key] === undefined) {
-      process.env[key] = value;
+    if (/^[\w.-]+$/.test(key) && process.env[key] === undefined) {
+      process.env[key] = parseEnvValue(trimmed.slice(separator + 1).trim());
     }
   }
 }
 
-function unquote(value: string): string {
-  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-    return value.slice(1, -1);
-  }
-  return value;
+function parseEnvValue(value: string): string {
+  const quoted = value.match(/^(["'])(.*?)\1\s*(?:#.*)?$/);
+  if (quoted) return quoted[2];
+  // Keep literal hashes in unquoted tokens such as passwords.
+  return value.split(/(?:^|\s)#/, 1)[0].trimEnd();
 }
 
 function requiredEnv(name: string): string {
@@ -74,7 +73,11 @@ function intEnv(name: string, defaultValue: number): number {
 }
 
 function normalizeBaseUrl(raw: string): string {
-  return raw.replace(/\/+$/, "");
+  // Paths are appended to this base. Queries and fragments would swallow them.
+  if (!/^https?:\/\/[^/\\?#@]+(?:\/|$)/i.test(raw) || /[\\?#\s\x00-\x1f\x7f]/.test(raw) || !URL.canParse(raw)) {
+    throw new Error("UPSTREAM_BASE_URL must be an HTTP(S) URL without credentials, query or fragment");
+  }
+  return new URL(raw).href.replace(/\/+$/, "");
 }
 
 export function loadConfig(): AppConfig {

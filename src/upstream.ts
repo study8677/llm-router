@@ -1,5 +1,6 @@
 import { AppConfig, ChatCompletionRequest, OpenAIModel } from "./types.js";
 import { normalizeUpstreamStatus, sanitizeErrorMessage } from "./errors.js";
+import { isModel } from "./modelRegistry.js";
 
 export class UpstreamError extends Error {
   status: number;
@@ -35,10 +36,12 @@ export class FetchUpstreamClient implements UpstreamClient {
 
   async listModels(): Promise<OpenAIModel[]> {
     const body = await this.request("/v1/models", { method: "GET" }, readJson);
-    if (!body || typeof body !== "object" || !Array.isArray((body as { data?: unknown }).data)) {
-      throw new UpstreamError(502, "upstream_invalid_response", "Upstream /v1/models returned an invalid response", "api_error", false, body);
+    const data = (body as { data?: unknown } | null)?.data;
+    if (Array.isArray(data)) {
+      const models = data.filter(isModel);
+      if (models.length || !data.length) return models;
     }
-    return (body as { data: OpenAIModel[] }).data;
+    throw new UpstreamError(502, "upstream_invalid_response", "Upstream /v1/models returned an invalid response", "api_error", false, body);
   }
 
   async chatCompletions(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<unknown> {
@@ -80,7 +83,9 @@ export class FetchUpstreamClient implements UpstreamClient {
     signal?: AbortSignal
   ): Promise<T> {
     const controller = new AbortController();
-    const fetchSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    if (signal?.aborted) throw clientClosedError();
+    const fetchSignal = signal && AbortSignal.any ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    const detach = forwardLegacyAbort(signal, controller);
     const timeout = setTimeout(() => controller.abort(), this.config.upstreamTimeoutMs);
     try {
       const response = await fetch(`${this.config.upstreamBaseUrl}${path}`, {
@@ -98,7 +103,7 @@ export class FetchUpstreamClient implements UpstreamClient {
         throw new UpstreamError(
           response.status,
           details.code,
-          sanitizeErrorMessage(extractErrorMessage(body) ?? `Upstream request failed with HTTP ${response.status}`),
+          sanitizeErrorMessage(extractErrorMessage(body)?.trim() || `Upstream request failed with HTTP ${response.status}`, this.config.upstreamApiKey),
           details.type,
           details.retryable,
           body
@@ -109,7 +114,7 @@ export class FetchUpstreamClient implements UpstreamClient {
       return await consume(response, controller);
     } catch (error) {
       if (signal?.aborted) {
-        throw new UpstreamError(499, "client_closed_request", "Client closed request", "api_error", false);
+        throw clientClosedError();
       }
       if (controller.signal.aborted) {
         throw timeoutError(true);
@@ -118,11 +123,22 @@ export class FetchUpstreamClient implements UpstreamClient {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
-      throw new UpstreamError(502, "network_error", sanitizeErrorMessage(message), "api_error", true);
+      const details = normalizeUpstreamStatus(0);
+      throw new UpstreamError(502, details.code, sanitizeErrorMessage(message, this.config.upstreamApiKey), details.type, details.retryable);
     } finally {
       clearTimeout(timeout);
+      detach?.();
     }
   }
+}
+
+// Node 20.0–20.2 lack AbortSignal.any. Limit the listener to the lifetime of
+// the request, then transfer cancellation to the reader for streaming bodies.
+function forwardLegacyAbort(signal: AbortSignal | undefined, controller: AbortController) {
+  if (!signal || typeof AbortSignal.any === "function") return;
+  const abort = () => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  return () => signal.removeEventListener("abort", abort);
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -134,6 +150,10 @@ async function readJson(response: Response): Promise<unknown> {
     }
     throw error;
   }
+}
+
+export function clientClosedError() {
+  return new UpstreamError(499, "client_closed_request", "Client closed request", "api_error", false);
 }
 
 function timeoutError(retryable: boolean) {
@@ -151,6 +171,8 @@ async function openStream(
   if (!reader || !first || first.done) {
     throw new UpstreamError(502, "upstream_invalid_response", "Upstream returned an empty stream", "api_error", true);
   }
+  const detach = forwardLegacyAbort(signal, controller);
+  if (detach) void reader.closed.then(detach, detach);
 
   // Once bytes are available we must never switch models. Time only pending
   // reads, so a slow downstream consumer does not trip the upstream deadline.
@@ -166,16 +188,18 @@ async function openStream(
         else output.enqueue(next.value);
       } catch (error) {
         if (signal?.aborted) {
-          throw new UpstreamError(499, "client_closed_request", "Client closed request", "api_error", false);
+          throw clientClosedError();
         }
         if (controller.signal.aborted) throw timeoutError(false);
-        throw error;
+        throw new UpstreamError(502, "network_error", "Upstream stream interrupted", "api_error", false);
       } finally {
         clearTimeout(timer);
       }
     },
     cancel(reason) {
-      return reader.cancel(reason);
+      controller.abort();
+      // Undici may already have errored the body when the caller disconnected.
+      return reader.cancel(reason).catch(() => {});
     }
   }, { highWaterMark: 0 });
   return { headers: response.headers, body };

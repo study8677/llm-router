@@ -693,3 +693,121 @@ async function readStream(stream: ReadableStream<Uint8Array>): Promise<string> {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
+
+test("invalid requests and missing models fail before dispatch", async () => {
+  const upstream = new MockUpstream();
+  const engine = new RouterEngine(config, upstream, new ModelRegistry([]));
+  const body = { model: "auto", messages: [] };
+  await assert.rejects(engine.handleChatCompletion({ ...body, stream: true }, "id"), { status: 400 });
+  await assert.rejects(engine.handleChatCompletion({ ...body, model: "  " }, "id"), { status: 400 });
+  for (const method of ["handleChatCompletion", "handleChatCompletionStream"] as const) {
+    await assert.rejects(engine[method](body, "id"), { status: 503, code: "no_priced_router_model" });
+    await assert.rejects(engine[method]({ ...body, model: "missing" }, "id"), { status: 404, code: "model_not_found" });
+    await assert.rejects(engine[method](body, "id", AbortSignal.abort()), { status: 499, retryable: false });
+  }
+  assert.equal(upstream.calls.length, 0);
+});
+
+test("malformed decisions, including a null first choice, stay upstream errors", async () => {
+  const upstream = new MockUpstream();
+  const engine = new RouterEngine(config, upstream, new ModelRegistry(models));
+  const content = (content: unknown) => ({ choices: [{ message: { content } }] });
+  for (const result of [
+    null, {}, { choices: [] }, { choices: [null] }, content([]), content("not JSON"), content("null"),
+    content("[]"), content("{}"), content('{"target_model":"m"}'), content('{"target_model":"m","confidence":1}')
+  ]) {
+    upstream.chatCompletions = async () => result;
+    await assert.rejects(engine.handleChatCompletion({ model: "auto", messages: [] }, "id"),
+      { status: 502, code: "invalid_router_response" });
+  }
+  assert.equal(engine.usage.snapshot().by_model.length, 1);
+});
+
+test("both completion modes stop between the routing decision and the answer on abort", async () => {
+  for (const method of ["handleChatCompletion", "handleChatCompletionStream"] as const) {
+    const controller = new AbortController();
+    const upstream = new MockUpstream();
+    const route = upstream.chatCompletions.bind(upstream);
+    upstream.chatCompletions = async (body) => {
+      const result = await route(body);
+      controller.abort();
+      return result;
+    };
+    const engine = new RouterEngine(config, upstream, new ModelRegistry(models));
+    await assert.rejects(engine[method]({ model: "auto", messages: [] }, "id", controller.signal),
+      { status: 499, code: "client_closed_request", retryable: false });
+    assert.equal(upstream.calls.length, 1);
+    assert.equal(engine.usage.snapshot().totals.calls, 1);
+  }
+});
+
+test("fallback preserves the actual failure on nonretryable errors, exhaustion or a single candidate", async () => {
+  for (const method of ["handleChatCompletion", "handleChatCompletionStream"] as const) {
+    for (const scenario of ["nonretryable", "exhausted", "single", "aborted", "unexpected"]) {
+      const controller = new AbortController();
+      const upstream = new MockUpstream();
+      upstream.nextTarget = "gpt-4.1-nano";
+      const registry = new ModelRegistry(scenario === "single" ? [{ id: upstream.nextTarget }] : models);
+      const engine = new RouterEngine({ ...config, autoMaxAttempts: scenario === "exhausted" ? 1 : 2 }, upstream, registry);
+      const route = upstream.chatCompletions.bind(upstream);
+      const failure = scenario === "unexpected" ? new Error("unexpected") : scenario === "nonretryable"
+        ? new UpstreamError(422, "invalid_request_error", "bad request", "invalid_request_error", false)
+        : new UpstreamError(429, "rate_limit_error", "busy", "rate_limit_error", true);
+      const fail = async (body: ChatCompletionRequest): Promise<never> => {
+        upstream.calls.push(body);
+        if (scenario === "aborted") controller.abort();
+        throw failure;
+      };
+      upstream.chatCompletions = (body) => isRouterRequest(body) ? route(body) : fail(body);
+      upstream.chatCompletionsStream = fail;
+      await assert.rejects(engine[method]({ model: "auto", messages: [] }, "id", controller.signal),
+        scenario === "aborted" ? { status: 499 } : failure);
+      assert.equal(upstream.calls.length, 2);
+      assert.equal(engine.usage.snapshot().totals.failed_calls, 1);
+    }
+  }
+});
+
+test("fenced decisions preserve JSON schema output, media and legacy tool options on the answer", async () => {
+  const upstream = new MockUpstream();
+  const registry = new ModelRegistry([
+    ...models, { id: "gpt-5.2-pro", features: { vision: "enabled", tools: "unsupported" } },
+    { id: "gpt-5.2" }, { id: "embed-small" }, { id: "custom", modalities: ["IMAGE", 1] }
+  ]);
+  const engine = new RouterEngine(config, upstream, registry);
+  const answer = upstream.chatCompletions.bind(upstream);
+  upstream.chatCompletions = async (body) => {
+    if (!isRouterRequest(body)) return answer(body);
+    upstream.calls.push(body);
+    const decision = { target_model: "custom", confidence: 1, reason: "ok", reasoning_effort: "invalid" };
+    return { choices: [{ message: { content: ["```json", JSON.stringify(decision), "```"].join("\n") } }] };
+  };
+  const body = {
+    model: "auto-longtext",
+    response_format: { type: "json_schema", json_schema: { name: "answer", schema: { type: "object" } } },
+    functions: [{ name: "lookup" }], function_call: { name: "lookup" },
+    messages: [{ role: "user", content: [
+      { image_url: { url: "data:;base64,YQ==" } }, "A".repeat(4096), "https://host/" + "x".repeat(3000),
+      null, 42, "data:text/plain;charset=utf-8;base64,YWI=", "ordinary prose. ".repeat(150)
+    ] }]
+  };
+  const original = structuredClone(body);
+  await engine.handleChatCompletion(body, "id");
+  const payload = JSON.parse((upstream.calls[0].messages![1] as { content: string }).content);
+  assert.deepEqual(payload.request.response_format, body.response_format);
+  assert.deepEqual(payload.required_capabilities, ["vision", "tool_calls"]);
+  const parts = payload.request.messages[0].content;
+  assert.match(parts[0].image_url.url, /application\/octet-stream, approx_bytes=1/);
+  assert.match(parts[1], /omitted base64-like/);
+  assert.match(parts[2], /truncated url/);
+  assert.match(parts[5], /text\/plain, approx_bytes=2/);
+  assert.equal(parts[6], body.messages[0].content[6]);
+  const profiles = payload.candidate_model_details;
+  assert.equal(profiles[3].capabilities.supports_vision, true);
+  assert.equal(profiles[3].capabilities.supports_tool_calls, false);
+  assert.equal(profiles[4].strength, "frontier_general");
+  assert.equal(profiles[5].capabilities.supports_tool_calls, false);
+  assert.equal(profiles[6].capabilities.supports_vision, true);
+  assert.deepEqual(upstream.calls[1], { ...original, model: "custom" });
+  assert.deepEqual(body, original);
+});

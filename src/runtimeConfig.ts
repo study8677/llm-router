@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { RuntimeConfigProvider, RuntimeRouterConfig } from "./types.js";
@@ -20,6 +21,10 @@ export class RuntimeConfigStore implements RuntimeConfigProvider {
         this.config = {};
         return;
       }
+      if (error instanceof SyntaxError) {
+        // JSON.parse diagnostics can include the contents of the config file.
+        throw new Error("Invalid runtime configuration JSON");
+      }
       throw error;
     }
   }
@@ -28,9 +33,9 @@ export class RuntimeConfigStore implements RuntimeConfigProvider {
     return { ...this.config };
   }
 
-  update(next: RuntimeRouterConfig): Promise<RuntimeRouterConfig> {
+  async update(next: RuntimeRouterConfig): Promise<RuntimeRouterConfig> {
     const value = normalizeRuntimeConfig(next);
-    // Serialize writes to the shared temporary file. A failed request must
+    // Commit updates in request order. A failed request must
     // neither change the effective model nor poison subsequent saves.
     const write = this.pending.then(async () => {
       await this.save(value);
@@ -43,7 +48,7 @@ export class RuntimeConfigStore implements RuntimeConfigProvider {
 
   private async save(value: RuntimeRouterConfig): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
-    const tempPath = `${this.path}.${process.pid}.tmp`;
+    const tempPath = `${this.path}.${randomUUID()}.tmp`;
     try {
       await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
       await rename(tempPath, this.path);
@@ -55,14 +60,13 @@ export class RuntimeConfigStore implements RuntimeConfigProvider {
 }
 
 function normalizeRuntimeConfig(value: unknown): RuntimeRouterConfig {
-  if (!value || typeof value !== "object") {
-    return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Runtime configuration must be a JSON object");
   }
 
   const routerModelId = (value as { routerModelId?: unknown; router_model_id?: unknown }).routerModelId ?? (value as { router_model_id?: unknown }).router_model_id;
-  if (typeof routerModelId !== "string") {
-    return {};
-  }
+  if (routerModelId == null) return {};
+  if (typeof routerModelId !== "string") throw new Error("Runtime router model must be a string or null");
 
   const trimmed = routerModelId.trim();
   return trimmed ? { routerModelId: trimmed } : {};

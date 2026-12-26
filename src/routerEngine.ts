@@ -2,7 +2,7 @@ import { RouterError } from "./errors.js";
 import { logEvent } from "./logger.js";
 import { UsageMeter } from "./usage.js";
 import { ModelRegistry } from "./modelRegistry.js";
-import { UpstreamClient, UpstreamError, UpstreamStreamResponse } from "./upstream.js";
+import { clientClosedError, UpstreamClient, UpstreamError, UpstreamStreamResponse } from "./upstream.js";
 import { AppConfig, ChatCompletionRequest, PricedModel, RouteAttempt, RouterDecision, RuntimeConfigProvider, VirtualModel } from "./types.js";
 
 const ROUTER_SYSTEM_PROMPT = `You are an internal LLM routing policy engine.
@@ -54,6 +54,7 @@ export class RouterEngine {
 
   async handleChatCompletion(body: ChatCompletionRequest, requestId: string, signal?: AbortSignal): Promise<{ response: unknown; targetModel: string; attempts: RouteAttempt[] }> {
     validateChatCompletionBody(body);
+    if (signal?.aborted) throw clientClosedError();
     if (body.stream === true) {
       throw new RouterError(400, "invalid_request_error", "Use handleChatCompletionStream for streaming requests");
     }
@@ -81,6 +82,7 @@ export class RouterEngine {
     signal?: AbortSignal
   ): Promise<{ stream: UpstreamStreamResponse; targetModel: string; attempts: RouteAttempt[] }> {
     validateChatCompletionBody(body);
+    if (signal?.aborted) throw clientClosedError();
     const requestedModel = body.model;
     const streamBody: ChatCompletionRequest = { ...body, model: requestedModel, stream: true };
 
@@ -121,8 +123,9 @@ export class RouterEngine {
     let lastError: UpstreamError | RouterError | undefined;
 
     for (let attempt = 0; attempt < this.config.autoMaxAttempts; attempt += 1) {
-      const decision = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded, signal);
-      const finalRoute = finalizeRouterDecision(decision, candidateModelIds(this.registry, excluded));
+      const { decision, routerModelId } = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded, signal);
+      if (signal?.aborted) throw clientClosedError();
+      const finalRoute = finalizeRouterDecision(decision);
       const targetModel = finalRoute.targetModel;
       const started = Date.now();
       logEvent({
@@ -151,12 +154,13 @@ export class RouterEngine {
             request_id: requestId,
             event: "auto_answer_failed",
             original_model: virtualModel,
-            router_model: this.getRouterModelId(),
+            router_model: routerModelId,
             target_model: targetModel,
             error: error.code,
             status: error.status
           });
-          if (!error.retryable || signal?.aborted) {
+          if (signal?.aborted) throw clientClosedError();
+          if (!error.retryable || !this.registry.all().some(({ model }) => !excluded.has(model.id))) {
             throw error;
           }
           continue;
@@ -182,8 +186,9 @@ export class RouterEngine {
     let lastError: UpstreamError | RouterError | undefined;
 
     for (let attempt = 0; attempt < this.config.autoMaxAttempts; attempt += 1) {
-      const decision = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded, signal);
-      const finalRoute = finalizeRouterDecision(decision, candidateModelIds(this.registry, excluded));
+      const { decision, routerModelId } = await this.routeWithRouterModel(originalBody, virtualModel, requestId, excluded, signal);
+      if (signal?.aborted) throw clientClosedError();
+      const finalRoute = finalizeRouterDecision(decision);
       const targetModel = finalRoute.targetModel;
       const started = Date.now();
       logEvent({
@@ -213,12 +218,13 @@ export class RouterEngine {
             request_id: requestId,
             event: "auto_stream_answer_failed",
             original_model: virtualModel,
-            router_model: this.getRouterModelId(),
+            router_model: routerModelId,
             target_model: targetModel,
             error: error.code,
             status: error.status
           });
-          if (!error.retryable || signal?.aborted) {
+          if (signal?.aborted) throw clientClosedError();
+          if (!error.retryable || !this.registry.all().some(({ model }) => !excluded.has(model.id))) {
             throw error;
           }
           continue;
@@ -239,13 +245,9 @@ export class RouterEngine {
     requestId: string,
     excludedTargets: Set<string>,
     signal?: AbortSignal
-  ): Promise<RouterDecision> {
-    const configuredRouterModelId = this.runtimeConfig.get().routerModelId;
+  ): Promise<{ decision: RouterDecision; routerModelId: string }> {
     const routerModel = this.resolveRouterModel();
     if (!routerModel) {
-      throw new RouterError(503, "no_priced_router_model", "No priced model is available to act as the auto router model");
-    }
-    if (!configuredRouterModelId && !routerModel.price) {
       throw new RouterError(503, "no_priced_router_model", "No priced model is available to act as the auto router model");
     }
 
@@ -291,6 +293,7 @@ export class RouterEngine {
 
     const response = await this.usage.json("router", routerModel.model.id, () =>
       this.upstream.chatCompletions(routeBody, requestId, signal));
+    if (signal?.aborted) throw clientClosedError();
     const decision = parseRouterDecision(response);
 
     if (!candidateModels.includes(decision.target_model)) {
@@ -309,11 +312,7 @@ export class RouterEngine {
       confidence: decision.confidence
     });
 
-    return decision;
-  }
-
-  private getRouterModelId(): string | undefined {
-    return this.resolveRouterModel()?.model.id;
+    return { decision, routerModelId: routerModel.model.id };
   }
 
   private resolveRouterModel(): PricedModel | undefined {
@@ -330,7 +329,7 @@ export class RouterEngine {
 }
 
 function validateChatCompletionBody(body: ChatCompletionRequest): asserts body is ChatCompletionRequest & { model: string; messages: unknown[] } {
-  if (!body.model || typeof body.model !== "string") {
+  if (typeof body?.model !== "string" || !body.model.trim()) {
     throw new RouterError(400, "invalid_request_error", "Request body must include a string model");
   }
   if (!Array.isArray(body.messages)) {
@@ -378,7 +377,7 @@ function parseRouterDecision(response: unknown): RouterDecision {
     throw new RouterError(502, "invalid_router_response", "Router model response was not valid JSON");
   }
 
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new RouterError(502, "invalid_router_response", "Router model response JSON must be an object");
   }
 
@@ -417,7 +416,7 @@ function extractAssistantContent(response: unknown): string | undefined {
   if (!Array.isArray(choices) || choices.length === 0) {
     return undefined;
   }
-  const message = (choices[0] as { message?: unknown }).message;
+  const message = choices[0]?.message;
   if (!message || typeof message !== "object") {
     return undefined;
   }
@@ -429,10 +428,6 @@ function stripCodeFence(content: string): string {
   const trimmed = content.trim();
   const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return match ? match[1].trim() : trimmed;
-}
-
-function candidateModelIds(registry: ModelRegistry, excluded: Set<string>): string[] {
-  return registry.allIds().filter((id) => !excluded.has(id));
 }
 
 function buildAnswerBody(originalBody: ChatCompletionRequest, finalRoute: FinalRoute): ChatCompletionRequest {
@@ -504,7 +499,7 @@ function sanitizeRoutingValue(value: unknown): unknown {
 }
 
 function sanitizeRoutingString(value: string): string {
-  const dataUrl = value.match(/^data:([^;,]+)?(?:;[^,]*)*;base64,([\s\S]*)$/i);
+  const dataUrl = value.match(/^data:([^;,]+)?(?:;[^,;]*)*;base64,([\s\S]*)$/i);
   if (dataUrl) {
     const mimeType = dataUrl[1] || "application/octet-stream";
     const base64 = dataUrl[2].replace(/\s/g, "");
@@ -540,11 +535,7 @@ function normalizeLabel(value: string | undefined): string {
   return (value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
 }
 
-function finalizeRouterDecision(decision: RouterDecision, candidates: string[]): FinalRoute {
-  if (!candidates.includes(decision.target_model)) {
-    throw new RouterError(502, "invalid_router_decision", `Router model selected unavailable target_model '${decision.target_model}'`);
-  }
-
+function finalizeRouterDecision(decision: RouterDecision): FinalRoute {
   return {
     targetModel: decision.target_model,
     reasoningEffort: normalizeReasoningEffort(decision.reasoning_effort)

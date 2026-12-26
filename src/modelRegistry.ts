@@ -1,12 +1,17 @@
 import { resolveModelPrice, totalPrice } from "./priceCatalog.js";
 import { OpenAIModel, PricedModel } from "./types.js";
 
+export function isModel(value: unknown): value is OpenAIModel {
+  const id = (value as { id?: unknown } | null)?.id;
+  return typeof id === "string" && id.trim() !== "";
+}
+
 export class ModelRegistry {
   private pricedModels: PricedModel[];
 
   constructor(models: OpenAIModel[]) {
     this.pricedModels = models
-      .filter((model) => typeof model?.id === "string" && model.id.trim() !== "")
+      .filter(isModel)
       .map((model) => ({ model, price: resolveModelPrice(model) }));
   }
 

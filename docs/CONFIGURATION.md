@@ -6,7 +6,7 @@ LLM Router reads configuration from environment variables. A local `.env` file i
 
 | Variable | Description |
 | --- | --- |
-| `UPSTREAM_BASE_URL` | OpenAI-compatible upstream base URL, without a trailing slash. |
+| `UPSTREAM_BASE_URL` | HTTP or HTTPS base URL. Path prefixes are supported. Omit credentials, queries and fragments. Trailing slashes are removed. |
 | `UPSTREAM_API_KEY` | API key for the upstream relay. |
 
 ## Optional
@@ -67,6 +67,8 @@ Use `{"router_model_id": null}` to return to automatic router-model selection.
 If the relay sends headers and then stalls, auto routing can choose another answer model before the first stream bytes. After output starts, the router closes a broken stream without replaying the request. Client disconnects cancel pending routing and answer calls.
 
 ## Client configuration
+
+The router accepts JSON objects up to 10 MiB per request, including any inline media. Larger requests return HTTP 413 with code `payload_too_large`.
 
 Use the router as the OpenAI-compatible endpoint:
 
