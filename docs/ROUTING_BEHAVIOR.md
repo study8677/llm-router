@@ -14,7 +14,7 @@ This document describes the expected behavior of `auto`, `auto-coding`, and `aut
 
 By default, the router model is selected automatically:
 
-1. Load upstream models from `/v1/models`.
+1. Load upstream models from `/v1/models`, skipping entries without a nonblank string ID.
 2. Resolve pricing from upstream metadata.
 3. Fall back to the local public price catalog.
 4. Pick the cheapest model whose price is known.

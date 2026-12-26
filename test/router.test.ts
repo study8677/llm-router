@@ -94,6 +94,13 @@ class MockUpstream implements UpstreamClient {
   }
 }
 
+test("model registry skips null entries without losing valid models", () => {
+  const models = JSON.parse('[{"id":"custom"}, null, {"id":" "}, {"id":"gpt-4.1-nano"}]');
+  const registry = new ModelRegistry(models);
+  assert.deepEqual(registry.allIds(), ["custom", "gpt-4.1-nano"]);
+  assert.equal(registry.cheapestPricedModel()?.model.id, "gpt-4.1-nano");
+});
+
 test("auto calls cheapest priced router model, then selected target model", async () => {
   const upstream = new MockUpstream();
   const engine = new RouterEngine(config, upstream, new ModelRegistry(models));
