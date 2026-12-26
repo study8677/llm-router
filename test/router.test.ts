@@ -565,6 +565,13 @@ test("http admin config can set manual router model", async () => {
     assert.equal(saveBody.router_model_mode, "manual");
     assert.equal(saveBody.effective_router_model_id, "expensive-answer");
 
+    const invalid = await fetch(`${baseUrl}/admin/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "[]"
+    });
+    assert.equal(invalid.status, 400);
+
     const chatResponse = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },

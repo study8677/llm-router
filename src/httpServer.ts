@@ -242,7 +242,7 @@ function adminConfigResponse(state: AppState) {
 }
 
 function parseRouterModelId(body: unknown): string | undefined {
-  if (!body || typeof body !== "object") {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new RouterError(400, "invalid_request_error", "Request body must be a JSON object");
   }
 
