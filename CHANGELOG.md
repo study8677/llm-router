@@ -6,6 +6,7 @@ The project follows a lightweight changelog style until the first stable release
 
 ## Unreleased
 
+- `POST /admin/config` now rejects JSON arrays with HTTP 400 and preserves the selected router model.
 - Admin page replaces the previous saved confirmation with an unconfirmed-save message when a save request loses its connection, leaving the selection and manual retry intact.
 - Added per-model usage, routing overhead, failure counts and partial cost estimates in Admin and `GET /admin/usage`.
 - Kept SSE payloads intact and removed free-form routing explanations from logs.
