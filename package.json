@@ -32,6 +32,7 @@
     "demo": "tsx scripts/demo.ts",
     "check": "npm run build && npm test",
     "test": "node --test --import tsx test/*.test.ts",
+    "test:coverage": "node scripts/test-coverage.mjs",
     "test:live-routing": "tsx scripts/live-routing-eval.ts"
   },
   "engines": {

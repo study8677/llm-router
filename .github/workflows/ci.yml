@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 22]
+        node-version: [20, 22, 24]
 
     steps:
       - name: Checkout
@@ -31,11 +31,17 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Typecheck
+        run: npm run typecheck
+
       - name: Build
         run: npm run build
 
       - name: Test
         run: npm test
+
+      - name: Check coverage
+        run: npm run test:coverage
 
       - name: Offline demo self-check
         run: npm run demo -- --check
