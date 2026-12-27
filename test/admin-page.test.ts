@@ -998,3 +998,24 @@ test("refresh clears the unsaved notice when an edit made during decoding matche
   assert.equal(page.select.value, "model-b");
   assert.doesNotMatch(page.message.textContent, /未保存/);
 });
+
+test("a matching refresh preserves the newer selection when an earlier save finishes", async () => {
+  const refreshing = deferred<ConfigFetchResult>();
+  const saving = deferred<ConfigFetchResult>();
+  const reads = [Promise.resolve<ConfigFetchResult>({ ok: true, json: async () => configSnapshot("model-b") }), refreshing.promise];
+  const page = await loadAdminForConfigRace(() => reads.shift()!, () => saving.promise);
+  page.editModel("model-a");
+  const save = page.save();
+  const refresh = page.refresh();
+  page.editModel("model-b");
+  refreshing.resolve({ ok: true, json: async () => configSnapshot("model-b") });
+  await refresh;
+  assert.equal(page.select.value, "model-b");
+  assert.doesNotMatch(page.message.textContent, /未保存/);
+
+  saving.resolve({ ok: true, json: async () => ({ ...configSnapshot("model-a"), effective_router_model_id: "model-a" }) });
+  await save;
+  assert.equal(page.select.value, "model-b");
+  assert.equal(page.effectiveModel.textContent, "model-a");
+  assert.match(page.message.textContent, /未保存/);
+});

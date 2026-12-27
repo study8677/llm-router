@@ -323,7 +323,7 @@ export function adminPageHtml(): string {
       state.config = nextConfig;
       apiKeyField.hidden = true;
       state.models = state.config.models || [];
-      render(preserveDraft ? draft : null);
+      render(draft);
       if (preserveDraft) showUnsaved();
     }
 
