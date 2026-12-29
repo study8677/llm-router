@@ -11,6 +11,11 @@ import { logEvent } from "./logger.js";
 import { RuntimeConfigStore } from "./runtimeConfig.js";
 import { adminPageHtml } from "./adminPage.js";
 
+// Bound buffered JSON request bodies so a single client cannot exhaust
+// process memory with an arbitrarily large payload. 32 MiB still leaves
+// ample room for long-context prompts and base64 multimodal inputs.
+export const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+
 export interface AppState {
   config: AppConfig;
   upstream: UpstreamClient;
@@ -192,8 +197,25 @@ function modelsResponse(upstreamModels: OpenAIModel[]) {
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let tooLarge = false;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buffer.length;
+    if (totalBytes > MAX_REQUEST_BODY_BYTES) {
+      // Drop what was buffered and keep draining without storing anything,
+      // so memory stays bounded (including for chunked bodies with no
+      // Content-Length) and the client still receives a clean 413.
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
+    }
+    if (!tooLarge) {
+      chunks.push(buffer);
+    }
+  }
+  if (tooLarge) {
+    throw new RouterError(413, "request_too_large", `Request body exceeds the ${MAX_REQUEST_BODY_BYTES}-byte limit`);
   }
   const raw = Buffer.concat(chunks).toString("utf8");
   if (!raw) {
