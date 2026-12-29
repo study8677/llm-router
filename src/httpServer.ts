@@ -89,7 +89,11 @@ export function createHttpServer(state: AppState) {
       }
 
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
-        const body = (await readJson(req)) as ChatCompletionRequest;
+        const rawBody = await readJson(req);
+        if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+          throw new RouterError(400, "invalid_request_error", "Request body must be a JSON object");
+        }
+        const body = rawBody as ChatCompletionRequest;
         const originalModel = typeof body.model === "string" ? body.model : undefined;
         const abortController = new AbortController();
         res.once("close", () => {

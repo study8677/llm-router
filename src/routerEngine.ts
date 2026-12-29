@@ -330,6 +330,9 @@ export class RouterEngine {
 }
 
 function validateChatCompletionBody(body: ChatCompletionRequest): asserts body is ChatCompletionRequest & { model: string; messages: unknown[] } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new RouterError(400, "invalid_request_error", "Request body must be a JSON object");
+  }
   if (!body.model || typeof body.model !== "string") {
     throw new RouterError(400, "invalid_request_error", "Request body must include a string model");
   }

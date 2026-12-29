@@ -665,6 +665,37 @@ test("http admin config exposes unavailable saved router model", async () => {
   }
 });
 
+test("http /v1/chat/completions rejects non-object JSON bodies with 400", async () => {
+  const upstream = new MockUpstream();
+  const state = await createAppState(freshConfig(), upstream);
+  const server = createHttpServer(state);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  try {
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    for (const payload of ["null", "[]", '"hello"', "123", "true"]) {
+      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: payload
+      });
+      const body = (await response.json()) as { error: { code: string; message: string } };
+      assert.equal(response.status, 400, `payload=${payload}`);
+      assert.equal(body.error.code, "invalid_request_error", `payload=${payload}`);
+      assert.equal(body.error.message, "Request body must be a JSON object", `payload=${payload}`);
+    }
+    assert.equal(upstream.calls.length, 0);
+    await assert.rejects(
+      () => state.engine.handleChatCompletion(null as unknown as ChatCompletionRequest, "req_null"),
+      { code: "invalid_request_error", status: 400, message: "Request body must be a JSON object" }
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
 function isRouterRequest(body: ChatCompletionRequest): boolean {
   return Array.isArray(body.messages) && JSON.stringify(body.messages).includes("candidate_models");
 }
