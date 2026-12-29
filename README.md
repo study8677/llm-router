@@ -259,6 +259,7 @@ npm run test:live-routing
 
 - Never commit `.env` or upstream API keys.
 - Set `ROUTER_API_KEY` if the server is reachable from anything other than trusted local processes.
+- JSON request bodies are limited to 32 MiB; larger requests are rejected with HTTP 413 before any upstream call.
 - Do not expose the router directly to the public internet without TLS and authentication.
 - Report vulnerabilities via GitHub private vulnerability reporting.
 
