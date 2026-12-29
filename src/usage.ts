@@ -136,7 +136,8 @@ export class UsageMeter {
   async json(stage: Stage, model: string, call: () => Promise<unknown>): Promise<unknown> {
     try {
       const response = await call();
-      this.record(stage, model, tokensFrom(response));
+      const failed = Boolean((response as { error?: unknown } | null)?.error);
+      this.record(stage, model, tokensFrom(response), failed);
       return response;
     } catch (error) {
       this.record(stage, model, undefined, true);

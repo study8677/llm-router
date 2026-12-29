@@ -34,6 +34,16 @@ async function serverFor(t: TestContext, upstream: Partial<UpstreamClient>) {
   return "http://127.0.0.1:" + (server.address() as AddressInfo).port;
 }
 
+test("JSON error envelopes count as failed calls without changing the response", async () => {
+  const meter = new UsageMeter(new ModelRegistry(models));
+  const response = { error: { message: "model unavailable" } };
+  assert.equal(await meter.json("answer", "a", async () => response), response);
+  const { totals, by_model } = meter.snapshot();
+  assert.equal(totals.failed_calls, 1);
+  assert.equal(totals.missing_usage_calls, 0);
+  assert.equal(by_model[0].failed_calls, 1);
+});
+
 test("unknown usage and missing prices never become free requests", async () => {
   const meter = new UsageMeter(new ModelRegistry(models));
   for (const usage of [null, {}, { prompt_tokens: -1, completion_tokens: 0 }, { prompt_tokens: 4, completion_tokens: "1" }]) {
