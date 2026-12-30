@@ -125,6 +125,15 @@ test("the routing mode radios share a group named by its visible label", () => {
   assert.match(group, /<label\b[^>]*>\s*<input type="radio" name="mode" value="manual">/);
 });
 
+test("the routing model selector is described by its unique visible hint", () => {
+  const html = adminPageHtml();
+  const select = html.match(/<select\b[^>]*\sid="routerModel"[^>]*>/)?.[0];
+  assert.ok(select);
+  assert.match(select, /\saria-describedby="router-model-hint"/);
+  assert.equal(html.match(/\sid="router-model-hint"/g)?.length, 1);
+  assert.match(html, /<div\b[^>]*\sid="router-model-hint"[^>]*>路由模型只输出 JSON 决策，不直接回答用户。最终回答仍会单独调用目标模型。<\/div>/);
+});
+
 test("the native usage table is inside a named, keyboard-focusable region", () => {
   const wrapper = adminPageHtml().match(/(<div\b[^>]*\sclass="usage-scroll"[^>]*>)\s*<table\b/)?.[1];
   assert.ok(wrapper);
