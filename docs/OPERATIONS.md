@@ -29,6 +29,8 @@ The response includes the number of upstream models loaded at startup.
 
 The Admin page and `GET /admin/usage` share the same process-local counters. The endpoint uses the configured router API key. Without a key, use a trusted local network only.
 
+When the per-model usage table is wider than the screen, press Tab to focus its scroll region and use the left and right arrow keys to see more columns.
+
 ```bash
 curl http://127.0.0.1:8787/admin/usage \
   -H "Authorization: Bearer $ROUTER_API_KEY"
