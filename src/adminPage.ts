@@ -294,6 +294,7 @@ export function adminPageHtml(): string {
     let configRequest = 0;
     async function loadConfig() {
       const version = ++configRequest;
+      const startingEditVersion = editVersion;
       setMessage("", "");
       loadUsage();
       let nextConfig;
@@ -317,10 +318,14 @@ export function adminPageHtml(): string {
         }
         return;
       }
+      const draft = editVersion !== startingEditVersion ? draftSelection() : null;
+      const preserveDraft = draft && !matchesConfig(draft, nextConfig);
+      if (draft && !preserveDraft) setMessage("", "");
       state.config = nextConfig;
       apiKeyField.hidden = true;
       state.models = state.config.models || [];
-      render();
+      render(draft);
+      if (preserveDraft) showUnsaved();
     }
 
     function money(value) {
@@ -453,7 +458,7 @@ export function adminPageHtml(): string {
       const draftManual = draft ? draft.mode === "manual" : manual;
       document.querySelector('input[value="manual"]').checked = draftManual;
       document.querySelector('input[value="automatic"]').checked = !draftManual;
-      renderedEditVersion = editVersion;
+      if (!draft) renderedEditVersion = editVersion;
       routerModelSelect.innerHTML = "";
       for (const model of state.models) {
         const option = document.createElement("option");

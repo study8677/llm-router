@@ -44,7 +44,7 @@ The page lets you inspect upstream models and choose which model is used for the
 - `automatic`: use the cheapest model with known pricing as the router model.
 - `manual`: use the selected upstream model as the router model, even if its price is unknown.
 
-Save confirmations and errors appear beside the configuration controls in a polite live region, without moving keyboard focus. Editing the selection after starting a save preserves the newer, unsaved selection when the response arrives; the current-status panel continues to show the confirmed configuration. Click Save again to apply the new selection, or Refresh to reload the saved configuration.
+Save confirmations and errors appear beside the configuration controls in a polite live region, without moving keyboard focus. Editing the selection after starting a save preserves the newer, unsaved selection when the response arrives; the current-status panel continues to show the confirmed configuration. Click Save again to apply the new selection, or Refresh to reload the saved configuration. Refresh discards earlier edits, but keeps selections you make while it is loading.
 
 The router model still only returns routing JSON. The final answer is always a second independent call to the selected target model.
 
