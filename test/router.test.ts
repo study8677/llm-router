@@ -7,7 +7,7 @@ import { AppConfig, ChatCompletionRequest, OpenAIModel } from "../src/types.js";
 import { ModelRegistry } from "../src/modelRegistry.js";
 import { RouterEngine } from "../src/routerEngine.js";
 import { UpstreamClient, UpstreamError, UpstreamStreamResponse } from "../src/upstream.js";
-import { createAppState, createHttpServer } from "../src/httpServer.js";
+import { createAppState, createHttpServer, MAX_REQUEST_BODY_BYTES } from "../src/httpServer.js";
 
 const config: AppConfig = {
   port: 0,
@@ -691,6 +691,48 @@ test("http /v1/chat/completions rejects non-object JSON bodies with 400", async 
       () => state.engine.handleChatCompletion(null as unknown as ChatCompletionRequest, "req_null"),
       { code: "invalid_request_error", status: 400, message: "Request body must be a JSON object" }
     );
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
+test("http JSON endpoints reject bodies over the size limit with 413 before calling upstream", async () => {
+  const upstream = new MockUpstream();
+  const state = await createAppState(freshConfig(), upstream);
+  const server = createHttpServer(state);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  try {
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const oversized = JSON.stringify({
+      model: "expensive-answer",
+      messages: [{ role: "user", content: "x".repeat(MAX_REQUEST_BODY_BYTES) }]
+    });
+    assert.ok(Buffer.byteLength(oversized) > MAX_REQUEST_BODY_BYTES);
+
+    for (const path of ["/v1/chat/completions", "/admin/config"]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: oversized
+      });
+      const body = (await response.json()) as { error: { code: string; message: string } };
+      assert.equal(response.status, 413, `path=${path}`);
+      assert.equal(body.error.code, "request_too_large", `path=${path}`);
+      assert.match(body.error.message, /exceeds/, `path=${path}`);
+    }
+    assert.equal(upstream.calls.length, 0);
+
+    // The server stays usable for normal requests after rejecting oversized ones.
+    const ok = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "expensive-answer", messages: [{ role: "user", content: "hi" }] })
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(upstream.calls.length, 1);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
