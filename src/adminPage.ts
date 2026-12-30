@@ -129,6 +129,7 @@ export function adminPageHtml(): string {
     .usage-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin: 18px 0; }
     .usage-overview strong { display: block; font-size: 22px; font-weight: 650; }
     .usage-scroll { overflow-x: auto; }
+    .usage-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .usage table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .usage td, .usage th { text-align: right; padding: 10px 8px; border-bottom: 1px solid var(--line); }
     .usage td:first-child, .usage th:first-child, .usage td:nth-child(2), .usage th:nth-child(2) { text-align: left; }
@@ -223,7 +224,7 @@ export function adminPageHtml(): string {
           <div>可估算调用<strong id="pricedCount"></strong></div>
           <div>已知费用小计（估算）<strong id="estimate"></strong></div>
         </div>
-        <div class="usage-scroll">
+        <div class="usage-scroll" role="region" aria-label="分模型用量滚动区域" tabindex="0">
           <table aria-label="分模型用量">
             <thead><tr><th>环节</th><th>模型</th><th>调用</th><th>失败</th><th>输入 / 输出 token</th><th>可估算</th><th>缺少用量</th><th>有用量但缺价格</th><th>价格来源</th><th>估算小计</th></tr></thead>
             <tbody id="usageRows"></tbody>

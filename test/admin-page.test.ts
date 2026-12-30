@@ -115,6 +115,14 @@ test("configuration feedback has a persistent, polite, atomic status region", ()
   assert.match(message, /\saria-atomic="true"/);
 });
 
+test("the native usage table is inside a named, keyboard-focusable region", () => {
+  const wrapper = adminPageHtml().match(/(<div\b[^>]*\sclass="usage-scroll"[^>]*>)\s*<table\b/)?.[1];
+  assert.ok(wrapper);
+  assert.match(wrapper, /\srole="region"/);
+  assert.match(wrapper, /\saria-label="[^"]+"/);
+  assert.match(wrapper, /\stabindex="0"/);
+});
+
 test("admin replaces the validation message after a valid manual selection is saved", async () => {
   const page = await loadAdmin();
   assert.equal(page.manual.checked, true);
