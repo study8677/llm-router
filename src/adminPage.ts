@@ -43,7 +43,7 @@ export function adminPageHtml(): string {
     }
     .panel h2 { margin: 0 0 14px; font-size: 18px; letter-spacing: 0; }
     .field { margin: 16px 0; }
-    label { display: block; font-weight: 650; margin-bottom: 6px; }
+    label, .field-label { display: block; font-weight: 650; margin-bottom: 6px; }
     .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
     input, select {
       width: 100%;
@@ -167,8 +167,8 @@ export function adminPageHtml(): string {
         </div>
 
         <div class="field">
-          <label>选择方式</label>
-          <div class="segmented">
+          <span class="field-label" id="routing-mode-label">选择方式</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="routing-mode-label">
             <label class="segment">
               <input type="radio" name="mode" value="automatic" checked>
               <span><strong>自动选择</strong><span>使用价格已知且最便宜的模型做路由。</span></span>

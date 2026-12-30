@@ -115,6 +115,16 @@ test("configuration feedback has a persistent, polite, atomic status region", ()
   assert.match(message, /\saria-atomic="true"/);
 });
 
+test("the routing mode radios share a group named by its visible label", () => {
+  const html = adminPageHtml();
+  const group = html.match(/<div\b[^>]*\srole="radiogroup"[^>]*>[\s\S]*?<\/div>/)?.[0];
+  assert.ok(group);
+  assert.match(group, /<div\b[^>]*\saria-labelledby="routing-mode-label"/);
+  assert.match(html, /<span\b[^>]*\sid="routing-mode-label"[^>]*>选择方式<\/span>/);
+  assert.match(group, /<label\b[^>]*>\s*<input type="radio" name="mode" value="automatic" checked>/);
+  assert.match(group, /<label\b[^>]*>\s*<input type="radio" name="mode" value="manual">/);
+});
+
 test("the native usage table is inside a named, keyboard-focusable region", () => {
   const wrapper = adminPageHtml().match(/(<div\b[^>]*\sclass="usage-scroll"[^>]*>)\s*<table\b/)?.[1];
   assert.ok(wrapper);
