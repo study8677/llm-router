@@ -182,8 +182,8 @@ export function adminPageHtml(): string {
 
         <div class="field">
           <label for="routerModel">路由模型</label>
-          <select id="routerModel"></select>
-          <div class="hint">路由模型只输出 JSON 决策，不直接回答用户。最终回答仍会单独调用目标模型。</div>
+          <select id="routerModel" aria-describedby="router-model-hint"></select>
+          <div id="router-model-hint" class="hint">路由模型只输出 JSON 决策，不直接回答用户。最终回答仍会单独调用目标模型。</div>
         </div>
 
         <div class="actions">
