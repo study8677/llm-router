@@ -48,7 +48,7 @@ Save confirmations and errors appear beside the configuration controls in a poli
 
 The router model still only returns routing JSON. The final answer is always a second independent call to the selected target model.
 
-If `ROUTER_API_KEY` is set, the Admin page shell can still be opened locally, but config reads and writes require the same key. The page stores that key only in the browser's `localStorage`.
+If `ROUTER_API_KEY` is set, the Admin page shell can still be opened locally, but config reads and writes require the same key. The page remembers the key in the browser's `localStorage` when available. If storage is blocked, enter the key again after reloading the page.
 
 The config API is also available directly:
 

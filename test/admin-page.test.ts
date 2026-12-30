@@ -19,7 +19,7 @@ function element() {
   };
 }
 
-async function loadAdmin() {
+async function loadAdmin(storage = { getItem: () => null, setItem: () => {} }) {
   const elements = new Map<string, ReturnType<typeof element>>();
   const getElementById = (id: string) => {
     if (!elements.has(id)) elements.set(id, element());
@@ -51,7 +51,7 @@ async function loadAdmin() {
         throw new Error("Unexpected selector: " + selector);
       }
     },
-    localStorage: { getItem: () => null },
+    localStorage: storage,
     fetch: async (url: string, options: { method?: string; body?: string }) => {
       if (url === "/admin/usage") return { ok: false };
       assert.equal(url, "/admin/config");
@@ -81,12 +81,26 @@ async function loadAdmin() {
     requests,
     message: getElementById("message"),
     modelCount: getElementById("modelCount"),
+    apiKey: getElementById("apiKey"),
     setLoadFailure: (value: boolean) => { rejectLoads = value; },
     refresh: () => getElementById("refreshButton").listeners.get("click")!(),
     setSaveFailure: (value: boolean) => { rejectSaves = value; },
     save: () => getElementById("saveButton").listeners.get("click")!()
   };
 }
+
+test("admin can load and refresh when browser storage is blocked", async () => {
+  const blocked = () => { throw new Error("Storage unavailable"); };
+  const page = await loadAdmin({ getItem: blocked, setItem: blocked });
+  assert.equal(page.modelCount.textContent, "1");
+
+  page.modelCount.textContent = "";
+  page.apiKey.value = "test-only";
+  page.apiKey.listeners.get("change")!();
+  await setImmediate();
+  assert.equal(page.modelCount.textContent, "1");
+  assert.equal(page.apiKey.value, "test-only");
+});
 
 test("a failed refresh keeps the model selection until a successful retry", async () => {
   const page = await loadAdmin();
